@@ -122,7 +122,7 @@ function matchMidiChordToControls(step: MidiChordStep, rootName: string, scaleTy
     }
   }
 
-  const octAngle = clamp((bassMidi - 52) * 5, -34, 34);
+  const octAngle = bassMidi <= 50 ? -135 : bassMidi >= 55 ? 135 : 0;
   return { padIdx, joy, borrowed, octAngle };
 }
 
@@ -290,7 +290,8 @@ function StaticRotaryKnob({
             <g
               style={{
                 transform: `rotate(${angle}deg)`,
-                transformOrigin: "50px 50px",
+                transformBox: "view-box",
+                transformOrigin: "50% 50%",
                 transition: dragging
                   ? "none"
                   : "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
@@ -1334,7 +1335,10 @@ export default function PocketSynth() {
             keyPulse={Boolean(keyPressed["oct"])}
             visualAngleOffset={octVisualOffset}
             soundEnabled={sfxEnabled}
-            onChange={setOctaveIndex}
+            onChange={(next) => {
+              setOctVisualOffset(0);
+              setOctaveIndex(next);
+            }}
           />
 
           <StaticRotaryKnob
@@ -1351,7 +1355,10 @@ export default function PocketSynth() {
             keyPulse={Boolean(keyPressed["vol"])}
             visualAngleOffset={volVisualOffset}
             soundEnabled={sfxEnabled}
-            onChange={setVolume}
+            onChange={(next) => {
+              setVolVisualOffset(0);
+              setVolume(next);
+            }}
           />
         </div>
 
