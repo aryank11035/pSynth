@@ -12,8 +12,24 @@ import {
 } from "@/lib/sound";
 import PocketOLED from "@/comps/PocketOLED";
 import SevenSegment from "@/comps/SevenSegment";
+import PresetPanel from "@/comps/PresetPanel";
+import { parseMidi } from "@/lib/midi";
+import { PRESET_SONGS } from "@/lib/presets";
 
 type VoicingId = "tri" | "7th" | "sus4" | "sus2" | "add9" | "6th" | "9th" | "dim";
+
+interface MidiChordStep {
+  timeSec: number;
+  durationSec: number;
+  midis: number[];
+  label: string;
+}
+
+interface ParsedMidiData {
+  bpm: number;
+  loopDurationSec: number;
+  steps: MidiChordStep[];
+}
 
 const ROOT_KEYS = ["C", "D", "E", "F", "G", "A", "B"];
 const KEY_BINDINGS = ["a", "s", "d", "f", "g", "h", "j"];
@@ -283,6 +299,20 @@ export default function PocketSynth() {
   const [activeDegreeIdx, setActiveDegreeIdx] = useState<number | null>(null);
   const [latchedDegreeIdx, setLatchedDegreeIdx] = useState<number | null>(null);
 
+  // MIDI preset playback state (rendered beside the synth board, not on it)
+  const [selectedPresetId, setSelectedPresetId] = useState<string>("");
+  const [presetLoading, setPresetLoading] = useState<boolean>(false);
+  const [presetPlaying, setPresetPlaying] = useState<boolean>(false);
+  const [presetChordLabel, setPresetChordLabel] = useState<string>("");
+  const [presetBpm, setPresetBpm] = useState<number | null>(null);
+  const [presetSummary, setPresetSummary] = useState<string | null>(null);
+  const [presetError, setPresetError] = useState<string | null>(null);
+  const parsedMidiRef = useRef<ParsedMidiData | null>(null);
+  const presetTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const presetPlayingRef = useRef<boolean>(false);
+  const presetStopRef = useRef<(() => void) | null>(null);
+  const octaveOffsetRef = useRef<number>(0);
+
   // Brief tactile press animation state triggered when keybinds are pressed
   const [keyPressed, setKeyPressed] = useState<Partial<Record<PressedControlId, boolean>>>({});
   const pulseTimersRef = useRef<Partial<Record<PressedControlId, ReturnType<typeof setTimeout>>>>({});
@@ -310,6 +340,7 @@ export default function PocketSynth() {
   const activeMode = VOICE_MODES[modeIndex] ?? VOICE_MODES[0];
   const rootName = ROOT_KEYS[keyRootIndex];
   const octaveDef = OCTAVE_LEVELS[octaveIndex] ?? OCTAVE_LEVELS[1];
+  octaveOffsetRef.current = octaveDef.offset;
   const voicingIndex = joystickToVoicingIndex(joyPos.x, joyPos.y);
   const activeVoicing = CHORD_VOICINGS[voicingIndex] ?? CHORD_VOICINGS[0];
 
@@ -410,10 +441,129 @@ export default function PocketSynth() {
 
   const keyDragRef = useRef<boolean>(false);
 
+  const clearPresetTimers = useCallback(() => {
+    presetTimersRef.current.forEach((t) => clearTimeout(t));
+    presetTimersRef.current = [];
+  }, []);
+
+  const stopPreset = useCallback(
+    (releaseAudio = true) => {
+      clearPresetTimers();
+      presetPlayingRef.current = false;
+      setPresetPlaying(false);
+      setPresetChordLabel("");
+      if (releaseAudio) {
+        engineRef.current?.releaseChord();
+      }
+    },
+    [clearPresetTimers]
+  );
+
+  presetStopRef.current = () => stopPreset(false);
+
+  const schedulePresetLoop = useCallback(
+    (midi: ParsedMidiData) => {
+      if (!presetPlayingRef.current || !midi.steps.length) return;
+      clearPresetTimers();
+
+      const eng = getEngine();
+      for (const step of midi.steps) {
+        const startTimer = setTimeout(() => {
+          if (!presetPlayingRef.current) return;
+          const shift = octaveOffsetRef.current * 12;
+          setPresetChordLabel(step.label);
+          eng.triggerChord(step.midis.map((m) => clamp(m + shift, 24, 108)));
+        }, Math.max(0, Math.round(step.timeSec * 1000)));
+        presetTimersRef.current.push(startTimer);
+
+        const releaseTimer = setTimeout(() => {
+          if (!presetPlayingRef.current) return;
+          eng.releaseChord();
+        }, Math.max(10, Math.round((step.timeSec + step.durationSec) * 1000)));
+        presetTimersRef.current.push(releaseTimer);
+      }
+
+      const loopMs = Math.max(250, Math.round(midi.loopDurationSec * 1000));
+      const loopTimer = setTimeout(() => {
+        if (presetPlayingRef.current) {
+          schedulePresetLoop(midi);
+        }
+      }, loopMs);
+      presetTimersRef.current.push(loopTimer);
+    },
+    [clearPresetTimers, getEngine]
+  );
+
+  const handleSelectPreset = useCallback(
+    async (id: string) => {
+      stopPreset(true);
+      setSelectedPresetId(id);
+      setPresetError(null);
+      parsedMidiRef.current = null;
+
+      if (!id) {
+        setPresetBpm(null);
+        setPresetSummary(null);
+        return;
+      }
+
+      const song = PRESET_SONGS.find((s) => s.id === id);
+      if (!song) return;
+
+      if (sfxEnabled) playSwitchClick();
+      setPresetLoading(true);
+      setPresetBpm(song.bpm);
+      setPresetSummary(song.summary);
+
+      try {
+        const res = await fetch(song.file);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buf = await res.arrayBuffer();
+        const parsed = parseMidi(buf) as ParsedMidiData;
+        parsedMidiRef.current = parsed;
+        setPresetBpm(parsed.bpm || song.bpm);
+      } catch {
+        setPresetError("Could not load MIDI file");
+      } finally {
+        setPresetLoading(false);
+      }
+    },
+    [sfxEnabled, stopPreset]
+  );
+
+  const handleTogglePresetPlay = useCallback(async () => {
+    if (presetPlayingRef.current) {
+      if (sfxEnabled) playToggleClick(false);
+      stopPreset(true);
+      return;
+    }
+
+    const midi = parsedMidiRef.current;
+    if (!midi || !midi.steps.length) return;
+
+    if (sfxEnabled) playToggleClick(true);
+    setDroneOn(false);
+    setLatchedDegreeIdx(null);
+    await getEngine().setHold(false);
+    presetPlayingRef.current = true;
+    setPresetPlaying(true);
+    schedulePresetLoop(midi);
+  }, [getEngine, schedulePresetLoop, sfxEnabled, stopPreset]);
+
+  useEffect(() => {
+    return () => {
+      clearPresetTimers();
+      presetPlayingRef.current = false;
+    };
+  }, [clearPresetTimers]);
+
   const triggerDegreeStart = useCallback(
     async (idx: number) => {
       const chord = chordKeys[idx];
       if (!chord) return;
+      if (presetPlayingRef.current) {
+        presetStopRef.current?.();
+      }
       if (sfxEnabled) playSwitchClick();
       setActiveDegreeIdx(idx);
       setLatchedDegreeIdx(idx);
@@ -555,7 +705,14 @@ export default function PocketSynth() {
 
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT")
+      ) {
+        return;
+      }
 
       const lower = e.key.toLowerCase();
 
@@ -772,7 +929,8 @@ export default function PocketSynth() {
   };
 
   return (
-    <section className="gb-shell-h" aria-label="pSynth Horizontal Pocket Synthesizer">
+    <div className="gb-workspace">
+      <section className="gb-shell-h" aria-label="pSynth Horizontal Pocket Synthesizer">
       <div className="gb-h-grid">
         {/* LEFT COLUMN: Combined Display (Mode + Wave) + Controls/Joystick + MUTE/SFX */}
         <div className="gb-h-col-left">
@@ -981,6 +1139,19 @@ export default function PocketSynth() {
           </div>
         </div>
       </div>
-    </section>
+      </section>
+
+      <PresetPanel
+        selectedId={selectedPresetId}
+        isPlaying={presetPlaying}
+        isLoading={presetLoading}
+        activeChordLabel={presetChordLabel}
+        bpm={presetBpm}
+        summary={presetSummary}
+        error={presetError}
+        onSelect={handleSelectPreset}
+        onTogglePlay={handleTogglePresetPlay}
+      />
+    </div>
   );
 }
