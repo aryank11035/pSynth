@@ -871,6 +871,30 @@ body {
   box-shadow: 0 0.5px 0 #8f8a80;
 }
 
+.preset-speed-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.preset-speed-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.44rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #5b5851;
+}
+
+.preset-speed-slider {
+  width: 100%;
+  height: 4px;
+  cursor: pointer;
+  accent-color: #2f3872;
+}
+
 .preset-file-input {
   display: none;
 }

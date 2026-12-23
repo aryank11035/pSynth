@@ -22,10 +22,12 @@ export interface PresetPanelProps {
   isLoading: boolean;
   activeChordLabel: string;
   bpm: number | null;
+  speed: number;
   summary: string | null;
   error: string | null;
   onSelect: (id: string) => void;
   onTogglePlay: () => void;
+  onSpeedChange: (speed: number) => void;
   onImportFile: (file: File) => void;
 }
 
@@ -41,10 +43,12 @@ export default function PresetPanel({
   isLoading,
   activeChordLabel,
   bpm,
+  speed,
   summary,
   error,
   onSelect,
   onTogglePlay,
+  onSpeedChange,
   onImportFile,
 }: PresetPanelProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -104,10 +108,27 @@ export default function PresetPanel({
             : isPlaying
             ? activeChordLabel || "…"
             : bpm
-            ? `${bpm}`
+            ? `${Math.round(bpm * speed)}`
             : "--"}
         </span>
       </div>
+
+      <label className="preset-speed-row">
+        <span className="preset-speed-head">
+          <span>SPEED</span>
+          <span>{speed.toFixed(2).replace(/\.00$/, "")}×</span>
+        </span>
+        <input
+          type="range"
+          min={0.5}
+          max={2.5}
+          step={0.25}
+          value={speed}
+          aria-label="Preset playback speed"
+          className="preset-speed-slider"
+          onChange={(e) => onSpeedChange(parseFloat(e.target.value))}
+        />
+      </label>
 
       <div className="preset-actions">
         <button

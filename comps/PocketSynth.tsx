@@ -375,6 +375,8 @@ export default function PocketSynth() {
   const [presetPlaying, setPresetPlaying] = useState<boolean>(false);
   const [presetChordLabel, setPresetChordLabel] = useState<string>("");
   const [presetBpm, setPresetBpm] = useState<number | null>(null);
+  const [presetSpeed, setPresetSpeed] = useState<number>(1);
+  const presetSpeedRef = useRef<number>(1);
   const [presetSummary, setPresetSummary] = useState<string | null>(null);
   const [presetError, setPresetError] = useState<string | null>(null);
   const parsedMidiRef = useRef<ParsedMidiData | null>(null);
@@ -554,10 +556,11 @@ export default function PocketSynth() {
       if (!presetPlayingRef.current || !midi.steps.length) return;
       clearPresetTimers();
 
+      const speed = Math.max(0.25, presetSpeedRef.current);
       const eng = getEngine();
       for (const step of midi.steps) {
-        const startMs = Math.max(0, Math.round(step.timeSec * 1000));
-        const durMs = Math.max(120, Math.round(step.durationSec * 1000));
+        const startMs = Math.max(0, Math.round((step.timeSec / speed) * 1000));
+        const durMs = Math.max(70, Math.round((step.durationSec / speed) * 1000));
 
         const startTimer = setTimeout(() => {
           if (!presetPlayingRef.current) return;
@@ -604,7 +607,7 @@ export default function PocketSynth() {
         presetTimersRef.current.push(releaseTimer);
       }
 
-      const loopMs = Math.max(250, Math.round(midi.loopDurationSec * 1000));
+      const loopMs = Math.max(180, Math.round((midi.loopDurationSec / speed) * 1000));
       const loopTimer = setTimeout(() => {
         if (presetPlayingRef.current) {
           schedulePresetLoop(midi);
@@ -613,6 +616,19 @@ export default function PocketSynth() {
       presetTimersRef.current.push(loopTimer);
     },
     [clearPresetTimers, flashControl, getEngine]
+  );
+
+  const handleSpeedChange = useCallback(
+    (nextSpeed: number) => {
+      const clamped = clamp(nextSpeed, 0.5, 2.5);
+      presetSpeedRef.current = clamped;
+      setPresetSpeed(clamped);
+      // Immediately reschedule running loop at the new tempo
+      if (presetPlayingRef.current && parsedMidiRef.current) {
+        schedulePresetLoop(parsedMidiRef.current);
+      }
+    },
+    [schedulePresetLoop]
   );
 
   const applyPresetHardwareHints = useCallback(
@@ -1370,10 +1386,12 @@ export default function PocketSynth() {
         isLoading={presetLoading}
         activeChordLabel={presetChordLabel}
         bpm={presetBpm}
+        speed={presetSpeed}
         summary={presetSummary}
         error={presetError}
         onSelect={handleSelectPreset}
         onTogglePlay={handleTogglePresetPlay}
+        onSpeedChange={handleSpeedChange}
         onImportFile={handleImportMidiFile}
       />
 
