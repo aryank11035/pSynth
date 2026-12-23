@@ -926,7 +926,21 @@ body {
   color: #2f3872;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1120px) and (min-width: 821px) {
+  .gb-workspace {
+    width: 1075px;
+    max-width: none;
+    zoom: 0.88;
+  }
+}
+
+@media (max-width: 979px) and (min-width: 821px) {
+  .gb-workspace {
+    zoom: 0.72;
+  }
+}
+
+@media (max-width: 820px) {
   .gb-workspace {
     grid-template-columns: 1fr;
     justify-items: center;
