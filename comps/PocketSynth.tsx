@@ -70,6 +70,62 @@ function polar(cx: number, cy: number, r: number, angleDeg: number) {
   };
 }
 
+const CHROMATIC_PCS = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const SCALE_INTERVALS = {
+  MAJ: [0, 2, 4, 5, 7, 9, 11],
+  MIN: [0, 2, 3, 5, 7, 8, 10],
+};
+
+/**
+ * Maps a parsed MIDI chord step to the closest strike pad (0..6),
+ * joystick coordinate (x,y), and subtle borrowed-chord flag so presets
+ * visibly play the hardware controls in real time.
+ */
+function matchMidiChordToControls(step: MidiChordStep, rootName: string, scaleType: "MAJ" | "MIN") {
+  const bassMidi = step.midis[0] ?? 60;
+  const bassPc = ((bassMidi % 12) + 12) % 12;
+  const keyPc = Math.max(0, CHROMATIC_PCS.indexOf(rootName));
+  const scale = SCALE_INTERVALS[scaleType];
+
+  // Match bass pitch class to diatonic degree 0..6
+  let padIdx = 0;
+  let bestDist = 12;
+  for (let i = 0; i < 7; i++) {
+    const pc = (keyPc + scale[i]) % 12;
+    const raw = Math.abs(pc - bassPc);
+    const dist = Math.min(raw, 12 - raw);
+    if (dist < bestDist) {
+      bestDist = dist;
+      padIdx = i;
+    }
+  }
+
+  // Detect voicing for joystick position
+  const lbl = step.label || "";
+  let joy = { x: 0, y: 0 };
+  let borrowed = false;
+  if (lbl.includes("dim")) joy = { x: -1, y: 1 };
+  else if (lbl.includes("add9")) joy = { x: 0, y: 1 };
+  else if (lbl.includes("9")) joy = { x: 1, y: 1 };
+  else if (lbl.includes("6")) joy = { x: 1, y: -1 };
+  else if (lbl.includes("sus4")) joy = { x: 1, y: 0 };
+  else if (lbl.includes("sus2")) joy = { x: -1, y: 0 };
+  else if (lbl.includes("7")) joy = { x: 0, y: -1 };
+  else {
+    // Check if triad quality differs from diatonic quality (e.g. G# major on E major's G#m degree III)
+    const isMinorChord = /m(?!aj)/.test(lbl);
+    const expectedMinor =
+      scaleType === "MAJ" ? [1, 2, 5].includes(padIdx) : [0, 3, 4].includes(padIdx);
+    if (isMinorChord !== expectedMinor) {
+      joy = { x: 1, y: 0 };
+      borrowed = true;
+    }
+  }
+
+  const octAngle = clamp((bassMidi - 52) * 5, -34, 34);
+  return { padIdx, joy, borrowed, octAngle };
+}
+
 interface StaticRotaryKnobProps {
   label: string;
   readout: string;
@@ -82,6 +138,7 @@ interface StaticRotaryKnobProps {
   tickLabels?: [string, string, string];
   muted?: boolean;
   keyPulse?: boolean;
+  visualAngleOffset?: number;
   soundEnabled: boolean;
   onChange: (next: number) => void;
 }
@@ -101,6 +158,7 @@ function StaticRotaryKnob({
   tickLabels,
   muted = false,
   keyPulse = false,
+  visualAngleOffset = 0,
   soundEnabled,
   onChange,
 }: StaticRotaryKnobProps) {
@@ -112,7 +170,10 @@ function StaticRotaryKnob({
   const minAngle = -135;
   const maxAngle = 135;
   const ratio = clamp((value - min) / (max - min), 0, 1);
-  const angle = round(minAngle + ratio * (maxAngle - minAngle), 2);
+  const angle = round(
+    clamp(minAngle + ratio * (maxAngle - minAngle) + visualAngleOffset, minAngle, maxAngle),
+    2
+  );
 
   const tickMarks = useMemo(() => {
     return Array.from({ length: ticks }, (_, i) => {
@@ -226,7 +287,15 @@ function StaticRotaryKnob({
 
             <circle cx={50} cy={50} r={34} fill="#25272d" stroke="#7d7a74" strokeWidth={1.5} />
 
-            <g transform={`rotate(${angle} 50 50)`}>
+            <g
+              style={{
+                transform: `rotate(${angle}deg)`,
+                transformOrigin: "50px 50px",
+                transition: dragging
+                  ? "none"
+                  : "transform 280ms cubic-bezier(0.22, 1, 0.36, 1)",
+              }}
+            >
               <circle cx={50} cy={50} r={32.5} fill="#2f3138" stroke="#18191e" strokeWidth={1.2} />
               {knurls.map((k) => (
                 <line
@@ -312,6 +381,11 @@ export default function PocketSynth() {
   const presetPlayingRef = useRef<boolean>(false);
   const presetStopRef = useRef<(() => void) | null>(null);
   const octaveOffsetRef = useRef<number>(0);
+  const rootNameRef = useRef<string>("C");
+  const scaleTypeRef = useRef<"MAJ" | "MIN">("MAJ");
+  const modeIndexRef = useRef<number>(5);
+  const [octVisualOffset, setOctVisualOffset] = useState<number>(0);
+  const [volVisualOffset, setVolVisualOffset] = useState<number>(0);
 
   // Brief tactile press animation state triggered when keybinds are pressed
   const [keyPressed, setKeyPressed] = useState<Partial<Record<PressedControlId, boolean>>>({});
@@ -338,7 +412,10 @@ export default function PocketSynth() {
   const joyDragRef = useRef<{ cx: number; cy: number; r: number } | null>(null);
 
   const activeMode = VOICE_MODES[modeIndex] ?? VOICE_MODES[0];
+  modeIndexRef.current = modeIndex;
   const rootName = ROOT_KEYS[keyRootIndex];
+  rootNameRef.current = rootName;
+  scaleTypeRef.current = scaleType;
   const octaveDef = OCTAVE_LEVELS[octaveIndex] ?? OCTAVE_LEVELS[1];
   octaveOffsetRef.current = octaveDef.offset;
   const voicingIndex = joystickToVoicingIndex(joyPos.x, joyPos.y);
@@ -452,6 +529,10 @@ export default function PocketSynth() {
       presetPlayingRef.current = false;
       setPresetPlaying(false);
       setPresetChordLabel("");
+      setActiveDegreeIdx(null);
+      setOctVisualOffset(0);
+      setVolVisualOffset(0);
+      setJoyPos({ x: 0, y: 0 });
       if (releaseAudio) {
         engineRef.current?.releaseChord();
       }
@@ -468,18 +549,51 @@ export default function PocketSynth() {
 
       const eng = getEngine();
       for (const step of midi.steps) {
+        const startMs = Math.max(0, Math.round(step.timeSec * 1000));
+        const durMs = Math.max(120, Math.round(step.durationSec * 1000));
+
         const startTimer = setTimeout(() => {
           if (!presetPlayingRef.current) return;
           const shift = octaveOffsetRef.current * 12;
           setPresetChordLabel(step.label);
+
+          // Animate the physical hardware controls in sync with the chord
+          const { padIdx, joy, borrowed, octAngle } = matchMidiChordToControls(
+            step,
+            rootNameRef.current,
+            scaleTypeRef.current
+          );
+          setActiveDegreeIdx(padIdx);
+          setJoyPos((prev) => {
+            if (prev.x !== joy.x || prev.y !== joy.y) {
+              flashControl("joy", 180);
+            }
+            return joy;
+          });
+          if (borrowed) {
+            flashControl("scale", 220);
+          }
+          setOctVisualOffset(octAngle);
+          setVolVisualOffset(20);
+          flashControl("vol", 150);
+          flashControl("oct", 150);
+
           eng.triggerChord(step.midis.map((m) => clamp(m + shift, 24, 108)));
-        }, Math.max(0, Math.round(step.timeSec * 1000)));
+        }, startMs);
         presetTimersRef.current.push(startTimer);
+
+        // Gently settle the VOL knob back midway through each chord sustain
+        const settleTimer = setTimeout(() => {
+          if (!presetPlayingRef.current) return;
+          setVolVisualOffset(0);
+        }, startMs + Math.round(durMs * 0.45));
+        presetTimersRef.current.push(settleTimer);
 
         const releaseTimer = setTimeout(() => {
           if (!presetPlayingRef.current) return;
+          setActiveDegreeIdx(null);
           eng.releaseChord();
-        }, Math.max(10, Math.round((step.timeSec + step.durationSec) * 1000)));
+        }, startMs + durMs);
         presetTimersRef.current.push(releaseTimer);
       }
 
@@ -491,7 +605,7 @@ export default function PocketSynth() {
       }, loopMs);
       presetTimersRef.current.push(loopTimer);
     },
-    [clearPresetTimers, getEngine]
+    [clearPresetTimers, flashControl, getEngine]
   );
 
   const handleSelectPreset = useCallback(
@@ -515,6 +629,26 @@ export default function PocketSynth() {
       setPresetBpm(song.bpm);
       setPresetSummary(song.summary);
 
+      // Visibly configure the synth board to match the selected preset's key/scale/mode/octave
+      const targetKeyIdx = ROOT_KEYS.indexOf(song.key);
+      if (targetKeyIdx !== -1) {
+        setKeyRootIndex(targetKeyIdx);
+        flashControl("key", 180);
+      }
+      if (song.scale === "MAJ" || song.scale === "MIN") {
+        setScaleType(song.scale);
+        flashControl("scale", 180);
+      }
+      const targetModeIdx = VOICE_MODES.findIndex((m) => m.id === song.modeId);
+      if (targetModeIdx !== -1 && targetModeIdx !== modeIndexRef.current) {
+        flashControl(targetModeIdx > modeIndexRef.current ? "mode-next" : "mode-prev", 180);
+        setModeIndex(targetModeIdx);
+      }
+      if (typeof song.octaveIndex === "number") {
+        setOctaveIndex(song.octaveIndex);
+        flashControl("oct", 180);
+      }
+
       try {
         const res = await fetch(song.file);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -528,7 +662,7 @@ export default function PocketSynth() {
         setPresetLoading(false);
       }
     },
-    [sfxEnabled, stopPreset]
+    [flashControl, sfxEnabled, stopPreset]
   );
 
   const handleTogglePresetPlay = useCallback(async () => {
@@ -1096,6 +1230,7 @@ export default function PocketSynth() {
             ticks={3}
             tickLabels={["LOW", "MID", "HI"]}
             keyPulse={Boolean(keyPressed["oct"])}
+            visualAngleOffset={octVisualOffset}
             soundEnabled={sfxEnabled}
             onChange={setOctaveIndex}
           />
@@ -1112,6 +1247,7 @@ export default function PocketSynth() {
             tickLabels={["0", "5", "10"]}
             muted={muted}
             keyPulse={Boolean(keyPressed["vol"])}
+            visualAngleOffset={volVisualOffset}
             soundEnabled={sfxEnabled}
             onChange={setVolume}
           />
