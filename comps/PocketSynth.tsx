@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
   buildDiatonicChord,
+  buildExtensionChords,
   CHORD_VOICINGS,
   createChordEngine,
   playKnobClick,
@@ -13,6 +14,7 @@ import {
 import PocketOLED from "@/comps/PocketOLED";
 import SevenSegment from "@/comps/SevenSegment";
 import PresetPanel, { type PresetEntry } from "@/comps/PresetPanel";
+import ExtensionBoard, { type ExtensionPadItem } from "@/comps/ExtensionBoard";
 import { parseMidi } from "@/lib/midi";
 import { PRESET_SONGS } from "@/lib/presets";
 
@@ -33,6 +35,7 @@ interface ParsedMidiData {
 
 const ROOT_KEYS = ["C", "D", "E", "F", "G", "A", "B"];
 const KEY_BINDINGS = ["a", "s", "d", "f", "g", "h", "j"];
+const EXT_KEY_BINDINGS = ["q", "w", "e", "r", "t", "y", "u", "i"];
 const OCTAVE_LEVELS: { label: "LOW" | "MID" | "HIGH"; offset: number }[] = [
   { label: "LOW", offset: -1 },
   { label: "MID", offset: 0 },
@@ -368,6 +371,8 @@ export default function PocketSynth() {
   const [sfxEnabled, setSfxEnabled] = useState<boolean>(true);
   const [activeDegreeIdx, setActiveDegreeIdx] = useState<number | null>(null);
   const [latchedDegreeIdx, setLatchedDegreeIdx] = useState<number | null>(null);
+  const [activeExtIdx, setActiveExtIdx] = useState<number | null>(null);
+  const [latchedExtIdx, setLatchedExtIdx] = useState<number | null>(null);
 
   // MIDI preset playback state (rendered beside the synth board, not on it)
   const [importedPresets, setImportedPresets] = useState<PresetEntry[]>([]);
@@ -446,6 +451,19 @@ export default function PocketSynth() {
         key: KEY_BINDINGS[idx],
       };
     });
+  }, [activeVoicing.id, octaveDef.offset, rootName, scaleType]);
+
+  // Build 8 modular Extension Board strike pads dynamically from Key + Scale + Octave + Voicing
+  const extensionPads = useMemo<ExtensionPadItem[]>(() => {
+    return buildExtensionChords(
+      rootName,
+      scaleType,
+      octaveDef.offset,
+      activeVoicing.id as VoicingId
+    ).map((pad, idx) => ({
+      ...(pad as Omit<ExtensionPadItem, "keyBind">),
+      keyBind: EXT_KEY_BINDINGS[idx],
+    }));
   }, [activeVoicing.id, octaveDef.offset, rootName, scaleType]);
 
   const engineRef = useRef<ReturnType<typeof createChordEngine> | null>(null);
@@ -800,6 +818,8 @@ export default function PocketSynth() {
       const chord = chordKeys[idx];
       if (!chord) return;
       if (sfxEnabled) playSwitchClick();
+      setActiveExtIdx(null);
+      setLatchedExtIdx(null);
       setActiveDegreeIdx(idx);
       setLatchedDegreeIdx(idx);
       await getEngine().triggerChord(chord.midis);
@@ -807,11 +827,28 @@ export default function PocketSynth() {
     [chordKeys, getEngine, sfxEnabled]
   );
 
+  const triggerExtStart = useCallback(
+    async (idx: number) => {
+      if (presetPlayingRef.current) return;
+      const pad = extensionPads[idx];
+      if (!pad) return;
+      if (sfxEnabled) playSwitchClick();
+      setActiveDegreeIdx(null);
+      setLatchedDegreeIdx(null);
+      setActiveExtIdx(idx);
+      setLatchedExtIdx(idx);
+      await getEngine().triggerChord(pad.midis);
+    },
+    [extensionPads, getEngine, sfxEnabled]
+  );
+
   const triggerDegreeEnd = useCallback(() => {
     if (presetPlayingRef.current) return;
     setActiveDegreeIdx(null);
+    setActiveExtIdx(null);
     if (!droneOn) {
       setLatchedDegreeIdx(null);
+      setLatchedExtIdx(null);
     }
     engineRef.current?.releaseChord();
   }, [droneOn]);
@@ -832,12 +869,17 @@ export default function PocketSynth() {
 
   // If HOLD is latched and user changes Key, Scale, Joystick Chord, or Octave, re-voice live!
   useEffect(() => {
-    if (!droneOn || latchedDegreeIdx === null) return;
-    const chord = chordKeys[latchedDegreeIdx];
-    if (chord) {
-      engineRef.current?.triggerChord(chord.midis);
+    if (!droneOn) return;
+    if (latchedExtIdx !== null) {
+      const pad = extensionPads[latchedExtIdx];
+      if (pad) engineRef.current?.triggerChord(pad.midis);
+      return;
     }
-  }, [chordKeys, droneOn, latchedDegreeIdx]);
+    if (latchedDegreeIdx !== null) {
+      const chord = chordKeys[latchedDegreeIdx];
+      if (chord) engineRef.current?.triggerChord(chord.midis);
+    }
+  }, [chordKeys, droneOn, extensionPads, latchedDegreeIdx, latchedExtIdx]);
 
   const handleToggleDrone = useCallback(async () => {
     const next = !droneOn;
@@ -846,13 +888,18 @@ export default function PocketSynth() {
     const eng = getEngine();
     await eng.setHold(next);
     if (next) {
-      const idx = latchedDegreeIdx ?? 0;
-      setLatchedDegreeIdx(idx);
-      await eng.triggerChord(chordKeys[idx].midis);
+      if (latchedExtIdx !== null && extensionPads[latchedExtIdx]) {
+        await eng.triggerChord(extensionPads[latchedExtIdx].midis);
+      } else {
+        const idx = latchedDegreeIdx ?? 0;
+        setLatchedDegreeIdx(idx);
+        await eng.triggerChord(chordKeys[idx].midis);
+      }
     } else {
       setLatchedDegreeIdx(null);
+      setLatchedExtIdx(null);
     }
-  }, [chordKeys, droneOn, getEngine, latchedDegreeIdx, sfxEnabled]);
+  }, [chordKeys, droneOn, extensionPads, getEngine, latchedDegreeIdx, latchedExtIdx, sfxEnabled]);
 
   const handleToggleMute = useCallback(() => {
     const next = !muted;
@@ -1071,6 +1118,13 @@ export default function PocketSynth() {
         e.preventDefault();
         held.push(idx);
         triggerDegreeStart(idx);
+        return;
+      }
+
+      const extIdx = EXT_KEY_BINDINGS.indexOf(lower);
+      if (extIdx !== -1) {
+        e.preventDefault();
+        triggerExtStart(extIdx);
       }
     };
 
@@ -1097,7 +1151,12 @@ export default function PocketSynth() {
         triggerDegreeEnd();
         return;
       }
-      const idx = KEY_BINDINGS.indexOf(e.key.toLowerCase());
+      const lowerUp = e.key.toLowerCase();
+      if (EXT_KEY_BINDINGS.includes(lowerUp)) {
+        triggerDegreeEnd();
+        return;
+      }
+      const idx = KEY_BINDINGS.indexOf(lowerUp);
       if (idx !== -1) {
         const pos = held.indexOf(idx);
         if (pos !== -1) held.splice(pos, 1);
@@ -1139,6 +1198,7 @@ export default function PocketSynth() {
     toggleScaleType,
     triggerDegreeEnd,
     triggerDegreeStart,
+    triggerExtStart,
   ]);
 
   const renderPad = (chord: (typeof chordKeys)[number]) => {
@@ -1393,6 +1453,21 @@ export default function PocketSynth() {
       </div>
       </section>
 
+      <ExtensionBoard
+        pads={extensionPads}
+        activeExtIdx={activeExtIdx ?? (droneOn ? latchedExtIdx : null)}
+        locked={presetPlaying}
+        onPadDown={(idx) => {
+          keyDragRef.current = true;
+          triggerExtStart(idx);
+        }}
+        onPadEnter={(idx) => {
+          if (keyDragRef.current && activeExtIdx !== idx) {
+            triggerExtStart(idx);
+          }
+        }}
+      />
+
       <PresetPanel
         presets={allPresets}
         selectedId={selectedPresetId}
@@ -1410,7 +1485,7 @@ export default function PocketSynth() {
       />
 
       <p className="gb-hint">
-        <strong>A–J</strong> chords &bull; <strong>K</strong> hold &bull; <strong>Arrows</strong> joystick (<strong>Shift</strong> center) &bull; <strong>Ctrl+K</strong> key &bull; <strong>Ctrl+M</strong> maj/min &bull; <strong>M/O/V</strong> then <strong>−/+</strong> mode/oct/vol &bull; <strong>X</strong> mute &bull; <strong>Z</strong> sfx
+        <strong>A–J</strong> chords &bull; <strong>Q–I</strong> ext pads &bull; <strong>K</strong> hold &bull; <strong>Arrows</strong> joystick (<strong>Shift</strong> center) &bull; <strong>Ctrl+K</strong> key &bull; <strong>Ctrl+M</strong> maj/min &bull; <strong>M/O/V</strong> then <strong>−/+</strong> mode/oct/vol &bull; <strong>X</strong> mute &bull; <strong>Z</strong> sfx
       </p>
     </div>
   );
