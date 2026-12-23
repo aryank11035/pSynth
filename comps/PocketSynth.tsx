@@ -12,7 +12,7 @@ import {
 } from "@/lib/sound";
 import PocketOLED from "@/comps/PocketOLED";
 import SevenSegment from "@/comps/SevenSegment";
-import PresetPanel from "@/comps/PresetPanel";
+import PresetPanel, { type PresetEntry } from "@/comps/PresetPanel";
 import { parseMidi } from "@/lib/midi";
 import { PRESET_SONGS } from "@/lib/presets";
 
@@ -369,6 +369,7 @@ export default function PocketSynth() {
   const [latchedDegreeIdx, setLatchedDegreeIdx] = useState<number | null>(null);
 
   // MIDI preset playback state (rendered beside the synth board, not on it)
+  const [importedPresets, setImportedPresets] = useState<PresetEntry[]>([]);
   const [selectedPresetId, setSelectedPresetId] = useState<string>("");
   const [presetLoading, setPresetLoading] = useState<boolean>(false);
   const [presetPlaying, setPresetPlaying] = useState<boolean>(false);
@@ -377,6 +378,7 @@ export default function PocketSynth() {
   const [presetSummary, setPresetSummary] = useState<string | null>(null);
   const [presetError, setPresetError] = useState<string | null>(null);
   const parsedMidiRef = useRef<ParsedMidiData | null>(null);
+  const importedMidiCacheRef = useRef<Map<string, ParsedMidiData>>(new Map());
   const presetTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
   const presetPlayingRef = useRef<boolean>(false);
   const presetStopRef = useRef<(() => void) | null>(null);
@@ -386,6 +388,11 @@ export default function PocketSynth() {
   const modeIndexRef = useRef<number>(5);
   const [octVisualOffset, setOctVisualOffset] = useState<number>(0);
   const [volVisualOffset, setVolVisualOffset] = useState<number>(0);
+
+  const allPresets = useMemo<PresetEntry[]>(
+    () => [...(PRESET_SONGS as PresetEntry[]), ...importedPresets],
+    [importedPresets]
+  );
 
   // Brief tactile press animation state triggered when keybinds are pressed
   const [keyPressed, setKeyPressed] = useState<Partial<Record<PressedControlId, boolean>>>({});
@@ -608,6 +615,34 @@ export default function PocketSynth() {
     [clearPresetTimers, flashControl, getEngine]
   );
 
+  const applyPresetHardwareHints = useCallback(
+    (song: PresetEntry) => {
+      if (song.key) {
+        const targetKeyIdx = ROOT_KEYS.indexOf(song.key);
+        if (targetKeyIdx !== -1) {
+          setKeyRootIndex(targetKeyIdx);
+          flashControl("key", 180);
+        }
+      }
+      if (song.scale === "MAJ" || song.scale === "MIN") {
+        setScaleType(song.scale);
+        flashControl("scale", 180);
+      }
+      if (song.modeId) {
+        const targetModeIdx = VOICE_MODES.findIndex((m) => m.id === song.modeId);
+        if (targetModeIdx !== -1 && targetModeIdx !== modeIndexRef.current) {
+          flashControl(targetModeIdx > modeIndexRef.current ? "mode-next" : "mode-prev", 180);
+          setModeIndex(targetModeIdx);
+        }
+      }
+      if (typeof song.octaveIndex === "number") {
+        setOctaveIndex(song.octaveIndex);
+        flashControl("oct", 180);
+      }
+    },
+    [flashControl]
+  );
+
   const handleSelectPreset = useCallback(
     async (id: string) => {
       stopPreset(true);
@@ -621,48 +656,99 @@ export default function PocketSynth() {
         return;
       }
 
-      const song = PRESET_SONGS.find((s) => s.id === id);
+      const song = allPresets.find((s) => s.id === id);
       if (!song) return;
 
       if (sfxEnabled) playSwitchClick();
+      setPresetBpm(song.bpm ?? null);
+      setPresetSummary(song.summary ?? null);
+      applyPresetHardwareHints(song);
+
+      // Instant lookup for user-imported .mid files stored in memory
+      const cached = importedMidiCacheRef.current.get(id);
+      if (cached) {
+        parsedMidiRef.current = cached;
+        setPresetBpm(cached.bpm || song.bpm || null);
+        return;
+      }
+
+      if (!song.file) {
+        setPresetError("MIDI source missing");
+        return;
+      }
+
       setPresetLoading(true);
-      setPresetBpm(song.bpm);
-      setPresetSummary(song.summary);
-
-      // Visibly configure the synth board to match the selected preset's key/scale/mode/octave
-      const targetKeyIdx = ROOT_KEYS.indexOf(song.key);
-      if (targetKeyIdx !== -1) {
-        setKeyRootIndex(targetKeyIdx);
-        flashControl("key", 180);
-      }
-      if (song.scale === "MAJ" || song.scale === "MIN") {
-        setScaleType(song.scale);
-        flashControl("scale", 180);
-      }
-      const targetModeIdx = VOICE_MODES.findIndex((m) => m.id === song.modeId);
-      if (targetModeIdx !== -1 && targetModeIdx !== modeIndexRef.current) {
-        flashControl(targetModeIdx > modeIndexRef.current ? "mode-next" : "mode-prev", 180);
-        setModeIndex(targetModeIdx);
-      }
-      if (typeof song.octaveIndex === "number") {
-        setOctaveIndex(song.octaveIndex);
-        flashControl("oct", 180);
-      }
-
       try {
         const res = await fetch(song.file);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const buf = await res.arrayBuffer();
         const parsed = parseMidi(buf) as ParsedMidiData;
         parsedMidiRef.current = parsed;
-        setPresetBpm(parsed.bpm || song.bpm);
+        setPresetBpm(parsed.bpm || song.bpm || null);
       } catch {
         setPresetError("Could not load MIDI file");
       } finally {
         setPresetLoading(false);
       }
     },
-    [flashControl, sfxEnabled, stopPreset]
+    [allPresets, applyPresetHardwareHints, sfxEnabled, stopPreset]
+  );
+
+  const handleImportMidiFile = useCallback(
+    async (file: File) => {
+      stopPreset(true);
+      setPresetError(null);
+      setPresetLoading(true);
+
+      try {
+        const buf = await file.arrayBuffer();
+        const parsed = parseMidi(buf) as ParsedMidiData;
+        if (!parsed.steps.length) {
+          throw new Error("No playable notes found in MIDI");
+        }
+
+        const cleanTitle = file.name
+          .replace(/\.(midi?|MID|MIDI)$/i, "")
+          .replace(/[_-]+/g, " ")
+          .trim() || "Imported MIDI";
+
+        // Infer nearest natural root key from first note for nicer pad mapping
+        const firstMidi = parsed.steps[0]?.midis[0] ?? 60;
+        const firstPc = ((firstMidi % 12) + 12) % 12;
+        const firstNote = CHROMATIC_PCS[firstPc] ?? "C";
+        const rootMatch = ROOT_KEYS.includes(firstNote) ? firstNote : undefined;
+        const isMinor = /m(?!aj)/.test(parsed.steps[0]?.label ?? "");
+
+        const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const entry: PresetEntry = {
+          id,
+          title: cleanTitle,
+          bpm: parsed.bpm,
+          key: rootMatch,
+          scale: isMinor ? "MIN" : "MAJ",
+          summary: `${parsed.steps.length} steps · ${Math.round(parsed.loopDurationSec)}s`,
+          isCustom: true,
+        };
+
+        importedMidiCacheRef.current.set(id, parsed);
+        parsedMidiRef.current = parsed;
+        setImportedPresets((prev) => [...prev, entry]);
+        setSelectedPresetId(id);
+        setPresetBpm(parsed.bpm || null);
+        setPresetSummary(entry.summary ?? null);
+        applyPresetHardwareHints(entry);
+        if (sfxEnabled) playSwitchClick();
+      } catch (err) {
+        setPresetError(
+          err instanceof Error && err.message
+            ? err.message
+            : "Could not read MIDI file"
+        );
+      } finally {
+        setPresetLoading(false);
+      }
+    },
+    [applyPresetHardwareHints, sfxEnabled, stopPreset]
   );
 
   const handleTogglePresetPlay = useCallback(async () => {
@@ -1278,6 +1364,7 @@ export default function PocketSynth() {
       </section>
 
       <PresetPanel
+        presets={allPresets}
         selectedId={selectedPresetId}
         isPlaying={presetPlaying}
         isLoading={presetLoading}
@@ -1287,6 +1374,7 @@ export default function PocketSynth() {
         error={presetError}
         onSelect={handleSelectPreset}
         onTogglePlay={handleTogglePresetPlay}
+        onImportFile={handleImportMidiFile}
       />
     </div>
   );
