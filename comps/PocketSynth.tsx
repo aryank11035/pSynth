@@ -796,11 +796,9 @@ export default function PocketSynth() {
 
   const triggerDegreeStart = useCallback(
     async (idx: number) => {
+      if (presetPlayingRef.current) return;
       const chord = chordKeys[idx];
       if (!chord) return;
-      if (presetPlayingRef.current) {
-        presetStopRef.current?.();
-      }
       if (sfxEnabled) playSwitchClick();
       setActiveDegreeIdx(idx);
       setLatchedDegreeIdx(idx);
@@ -810,6 +808,7 @@ export default function PocketSynth() {
   );
 
   const triggerDegreeEnd = useCallback(() => {
+    if (presetPlayingRef.current) return;
     setActiveDegreeIdx(null);
     if (!droneOn) {
       setLatchedDegreeIdx(null);
@@ -951,6 +950,9 @@ export default function PocketSynth() {
         return;
       }
 
+      // Lock all synth keyboard shortcuts while a preset song is playing
+      if (presetPlayingRef.current) return;
+
       const lower = e.key.toLowerCase();
 
       // Track Shift tap so Shift+= (+) for M/O/V doesn't accidentally reset the joystick
@@ -1083,6 +1085,7 @@ export default function PocketSynth() {
         heldArrowsRef.current.delete(e.key);
         return;
       }
+      if (presetPlayingRef.current) return;
       if (e.key === "Shift") {
         if (shiftTappedAlone) {
           shiftTappedAlone = false;
@@ -1167,7 +1170,11 @@ export default function PocketSynth() {
 
   return (
     <div className="gb-workspace">
-      <section className="gb-shell-h" aria-label="pSynth Horizontal Pocket Synthesizer">
+      <section
+        className={`gb-shell-h${presetPlaying ? " is-preset-locked" : ""}`}
+        aria-label="pSynth Horizontal Pocket Synthesizer"
+        aria-disabled={presetPlaying}
+      >
       <div className="gb-h-grid">
         {/* LEFT COLUMN: Combined Display (Mode + Wave) + Controls/Joystick + MUTE/SFX */}
         <div className="gb-h-col-left">
