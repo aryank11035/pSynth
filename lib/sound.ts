@@ -1,21 +1,64 @@
-let audioContext = null;
-let noiseBuffer = null;
+import {
+  buildDiatonicChord,
+  CHORD_VOICINGS,
+  midiNoteToFreq,
+  type VoiceMode,
+  type VoiceModeId,
+} from "./chords";
+
+export { buildDiatonicChord, CHORD_VOICINGS };
+export type { VoiceMode, VoiceModeId };
+
+export interface ChordEngineParams {
+  mode?: VoiceModeId;
+  volume?: number;
+  muted?: boolean;
+}
+
+export interface ChordEngine {
+  triggerChord: (midis: number[]) => Promise<void>;
+  releaseChord: () => void;
+  setHold: (nextHold: boolean) => Promise<void>;
+  setParams: (patch: ChordEngineParams) => void;
+  getPeakLevel: () => number;
+  getTimeDomainData: (target: Uint8Array<ArrayBuffer>) => boolean;
+  dispose: () => void;
+}
+
+interface ModeSynthProfile {
+  attack: number;
+  release: number;
+  strum: number;
+  stereoWidth: number;
+  vibRate: number;
+  vibDepth: number;
+  filterStart: number;
+  filterPeak: number;
+  filterSus: number;
+  filterDecay: number;
+  filterQ: number;
+}
+
+let audioContext: AudioContext | null = null;
+let noiseBuffer: AudioBuffer | null = null;
 let lastKnobClickTime = 0;
 
-export function getAudioContext() {
+export function getAudioContext(): AudioContext | null {
   if (typeof window === "undefined") {
     return null;
   }
 
   if (!audioContext) {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     audioContext = new AudioCtx();
   }
 
   return audioContext;
 }
 
-function getNoiseBuffer(ctx) {
+function getNoiseBuffer(ctx: AudioContext): AudioBuffer {
   if (noiseBuffer && noiseBuffer.sampleRate === ctx.sampleRate) {
     return noiseBuffer;
   }
@@ -30,12 +73,10 @@ function getNoiseBuffer(ctx) {
 }
 
 /**
- * Plays a crisp, slightly cheap/tacky 1980s plastic rotary-encoder click.
+ * Plays a crisp 1980s plastic rotary-encoder click.
  * Pitch subtly rises with the normalized knob position (0..1).
- *
- * @param {number} [ratio=0.5]
  */
-export function playKnobClick(ratio = 0.5) {
+export function playKnobClick(ratio = 0.5): void {
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -49,7 +90,6 @@ export function playKnobClick(ratio = 0.5) {
 
   const t = Math.max(0, Math.min(1, ratio));
 
-  // 1. Short band-passed noise burst (plastic detent pawl snap)
   const noise = ctx.createBufferSource();
   noise.buffer = getNoiseBuffer(ctx);
 
@@ -69,7 +109,6 @@ export function playKnobClick(ratio = 0.5) {
   noise.start(now);
   noise.stop(now + 0.018);
 
-  // 2. Hollow ABS plastic housing tick
   const body = ctx.createOscillator();
   body.type = "triangle";
   body.frequency.setValueAtTime(420 + t * 220, now);
@@ -88,7 +127,7 @@ export function playKnobClick(ratio = 0.5) {
 /**
  * Plays a chunky mechanical pushbutton snap ("ka-click").
  */
-export function playSwitchClick() {
+export function playSwitchClick(): void {
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -135,10 +174,8 @@ export function playSwitchClick() {
 
 /**
  * Plays a heavier locking toggle switch clunk for HOLD / MUTE switches.
- *
- * @param {boolean} isOn
  */
-export function playToggleClick(isOn = true) {
+export function playToggleClick(isOn = true): void {
   const ctx = getAudioContext();
   if (!ctx) return;
 
@@ -182,11 +219,8 @@ export function playToggleClick(isOn = true) {
   clunk.stop(now + 0.055);
 }
 
-/**
- * Generates a gentle tanh soft-clip curve to keep stacked chords warm and unclipped.
- */
-function createSoftClipCurve(samples = 1024) {
-  const curve = new Float32Array(samples);
+function createSoftClipCurve(samples = 1024): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(new ArrayBuffer(samples * 4));
   for (let i = 0; i < samples; i++) {
     const x = (i * 2) / (samples - 1) - 1;
     curve[i] = Math.tanh(x * 1.5);
@@ -194,10 +228,7 @@ function createSoftClipCurve(samples = 1024) {
   return curve;
 }
 
-/**
- * Voice mode definitions exposed to the 7-segment selector and waveform display.
- */
-export const VOICE_MODES = [
+export const VOICE_MODES: readonly VoiceMode[] = [
   { id: "soft", code: "01", short: "SOFT", name: "SOFT", color: "#fde68a", reverb: 0.42, cutoff: 1200 },
   { id: "bright", code: "02", short: "BRIT", name: "BRIGHT", color: "#38bdf8", reverb: 0.34, cutoff: 8200 },
   { id: "retro", code: "03", short: "RTR", name: "RETRO", color: "#bef264", reverb: 0.0, cutoff: 3800 },
@@ -206,7 +237,7 @@ export const VOICE_MODES = [
   { id: "angelic", code: "06", short: "ANGL", name: "ANGELIC", color: "#7dd3fc", reverb: 0.7, cutoff: 4500 },
 ];
 
-const MODE_SYNTH_PROFILES = {
+const MODE_SYNTH_PROFILES: Record<VoiceModeId, ModeSynthProfile> = {
   soft: {
     attack: 0.075,
     release: 0.72,
@@ -287,157 +318,24 @@ const MODE_SYNTH_PROFILES = {
   },
 };
 
-function createImpulseResponse(ctx, seconds = 2.6, decay = 2.4) {
+const PAN_SPREAD_PATTERN = [0, -0.34, 0.34, -0.56, 0.56, -0.72, 0.72];
+
+function clampFreq(hz: number): number {
+  return Math.max(120, Math.min(18000, hz));
+}
+
+function createImpulseResponse(ctx: AudioContext, seconds = 2.6, decay = 2.4): AudioBuffer {
   const sampleRate = ctx.sampleRate;
   const length = Math.floor(sampleRate * seconds);
   const impulse = ctx.createBuffer(2, length, sampleRate);
   for (let ch = 0; ch < 2; ch++) {
     const channel = impulse.getChannelData(ch);
     for (let i = 0; i < length; i++) {
-      // Soft fade-in removes harsh pre-attack snap for silky reverb tails
       const env = Math.pow(1 - i / length, decay) * Math.min(1, i / (sampleRate * 0.03));
       channel[i] = (Math.random() * 2 - 1) * env;
     }
   }
   return impulse;
-}
-
-/* =========================================================================
- * HiChord-Style Polyphonic Diatonic Chord Engine
- * ========================================================================= */
-
-const CHROMATIC_NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
-
-const DIATONIC_SCALES = {
-  MAJ: [0, 2, 4, 5, 7, 9, 11],
-  MIN: [0, 2, 3, 5, 7, 8, 10],
-};
-
-const ROMAN_MAJ = ["I", "ii", "iii", "IV", "V", "vi", "vii°"];
-const ROMAN_MIN = ["i", "ii°", "III", "iv", "v", "VI", "VII"];
-
-export const CHORD_VOICINGS = [
-  { id: "tri", label: "TRI" },
-  { id: "7th", label: "7TH" },
-  { id: "sus4", label: "SUS4" },
-  { id: "sus2", label: "SUS2" },
-  { id: "add9", label: "ADD9" },
-  { id: "6th", label: "6TH" },
-  { id: "9th", label: "9TH" },
-  { id: "dim", label: "DIM" },
-];
-
-const PAN_SPREAD_PATTERN = [0, -0.34, 0.34, -0.56, 0.56, -0.72, 0.72];
-
-function midiNoteToFreq(midi) {
-  return 440 * Math.pow(2, (midi - 69) / 12);
-}
-
-function clampFreq(hz) {
-  return Math.max(120, Math.min(18000, hz));
-}
-
-/**
- * Builds a real diatonic HiChord chord (root bass + chord tones) for a scale degree (0..6).
- *
- * @param {string} rootName - "C" | "D" | "E" | "F" | "G" | "A" | "B"
- * @param {"MAJ" | "MIN"} scaleType
- * @param {number} degreeIdx - 0..6
- * @param {number} octaveOffset - -1 (LOW) | 0 (MID) | +1 (HIGH)
- * @param {"tri" | "7th" | "sus4" | "sus2" | "add9" | "6th" | "9th" | "dim"} voicing
- */
-export function buildDiatonicChord(
-  rootName = "C",
-  scaleType = "MAJ",
-  degreeIdx = 0,
-  octaveOffset = 0,
-  voicing = "tri"
-) {
-  const rootPc = Math.max(0, CHROMATIC_NOTES.indexOf(rootName));
-  const scale = DIATONIC_SCALES[scaleType] || DIATONIC_SCALES.MAJ;
-  const baseMidi = 60 + rootPc + octaveOffset * 12;
-
-  const degreeMidi = (offset) => {
-    const idx = degreeIdx + offset;
-    const octShift = Math.floor(idx / 7);
-    const wrapped = ((idx % 7) + 7) % 7;
-    return baseMidi + octShift * 12 + scale[wrapped];
-  };
-
-  const root = degreeMidi(0);
-  const second = degreeMidi(1);
-  const third = degreeMidi(2);
-  const fourth = degreeMidi(3);
-  const fifth = degreeMidi(4);
-  const sixth = degreeMidi(5);
-  const seventh = degreeMidi(6);
-  const ninth = degreeMidi(8);
-
-  const thirdInt = third - root;
-  const fifthInt = fifth - root;
-  const seventhInt = seventh - root;
-
-  const noteName = CHROMATIC_NOTES[((root % 12) + 12) % 12];
-  let quality = "";
-  if (thirdInt === 4 && fifthInt === 7) quality = "";
-  else if (thirdInt === 3 && fifthInt === 7) quality = "m";
-  else if (thirdInt === 3 && fifthInt === 6) quality = "dim";
-
-  const bassMidi = root - 12;
-  let midis = [bassMidi, root, third, fifth];
-  let shortLabel = `${noteName}${quality}`;
-  let fullName = `${noteName}${quality === "" ? "maj" : quality === "m" ? "min" : "dim"}`;
-
-  if (voicing === "7th") {
-    midis = [bassMidi, root, third, fifth, seventh];
-    if (quality === "") {
-      if (seventhInt === 11) {
-        shortLabel = `${noteName}Δ7`;
-        fullName = `${noteName}maj7`;
-      } else {
-        shortLabel = `${noteName}7`;
-        fullName = `${noteName}7`;
-      }
-    } else if (quality === "m") {
-      shortLabel = `${noteName}m7`;
-      fullName = `${noteName}min7`;
-    } else {
-      shortLabel = `${noteName}ø7`;
-      fullName = `${noteName}m7b5`;
-    }
-  } else if (voicing === "sus4") {
-    midis = [bassMidi, root, fourth, fifth];
-    shortLabel = `${noteName}sus4`;
-    fullName = `${noteName}sus4`;
-  } else if (voicing === "sus2") {
-    midis = [bassMidi, root, second, fifth];
-    shortLabel = `${noteName}sus2`;
-    fullName = `${noteName}sus2`;
-  } else if (voicing === "add9") {
-    midis = [bassMidi, root, third, fifth, ninth];
-    shortLabel = `${noteName}${quality}add9`;
-    fullName = `${noteName}${quality === "m" ? "m" : ""}add9`;
-  } else if (voicing === "6th") {
-    midis = [bassMidi, root, third, fifth, sixth];
-    shortLabel = `${noteName}${quality}6`;
-    fullName = `${noteName}${quality === "m" ? "m" : ""}6`;
-  } else if (voicing === "9th") {
-    midis = [bassMidi, root, third, fifth, seventh, ninth];
-    shortLabel = `${noteName}${quality}9`;
-    fullName = `${noteName}${quality === "m" ? "m" : ""}9`;
-  } else if (voicing === "dim") {
-    midis = [bassMidi, root, root + 3, root + 6, root + 9];
-    shortLabel = `${noteName}dim7`;
-    fullName = `${noteName}dim7`;
-  }
-
-  return {
-    degreeIdx,
-    roman: (scaleType === "MIN" ? ROMAN_MIN : ROMAN_MAJ)[degreeIdx],
-    shortLabel,
-    fullName,
-    midis,
-  };
 }
 
 /**
@@ -449,35 +347,51 @@ export function buildDiatonicChord(
  * - Soft-clipper + gentle bus compressor + parallel stereo algorithmic reverb
  * - Smooth crossfading between chords + hold/latch mode
  */
-export function createChordEngine(initial = {}) {
-  let state = {
+export function createChordEngine(initial: ChordEngineParams = {}): ChordEngine {
+  let state: Required<ChordEngineParams> = {
     mode: "angelic",
     volume: 0.55,
     muted: false,
     ...initial,
   };
 
-  let masterBus = null;
-  let busShaper = null;
-  let busFilter = null;
-  let compressor = null;
-  let dryGain = null;
-  let wetGain = null;
-  let convolver = null;
-  let reverbTone = null;
-  let vibratoLfo = null;
-  let vibratoGain = null;
-  let masterGain = null;
-  let analyser = null;
+  let masterBus: GainNode | null = null;
+  let busShaper: WaveShaperNode | null = null;
+  let busFilter: BiquadFilterNode | null = null;
+  let compressor: DynamicsCompressorNode | null = null;
+  let dryGain: GainNode | null = null;
+  let wetGain: GainNode | null = null;
+  let convolver: ConvolverNode | null = null;
+  let reverbTone: BiquadFilterNode | null = null;
+  let vibratoLfo: OscillatorNode | null = null;
+  let vibratoGain: GainNode | null = null;
+  let masterGain: GainNode | null = null;
+  let analyser: AnalyserNode | null = null;
 
-  let activeChordStop = null;
-  let activeMidis = [];
+  let activeChordStop: (() => void) | null = null;
+  let activeMidis: number[] = [];
   let holdOn = false;
 
-  const getModeDef = () => VOICE_MODES.find((m) => m.id === state.mode) || VOICE_MODES[0];
-  const getModeProfile = () => MODE_SYNTH_PROFILES[state.mode] || MODE_SYNTH_PROFILES.angelic;
+  const getModeDef = () => VOICE_MODES.find((m) => m.id === state.mode) ?? VOICE_MODES[0];
+  const getModeProfile = () => MODE_SYNTH_PROFILES[state.mode] ?? MODE_SYNTH_PROFILES.angelic;
 
-  const ensureBus = async () => {
+  const applyModeBus = (now: number) => {
+    if (!wetGain || !dryGain || !reverbTone || !vibratoLfo || !vibratoGain) return;
+    const def = getModeDef();
+    const profile = getModeProfile();
+    const wet = def.reverb ?? 0.35;
+    wetGain.gain.setTargetAtTime(wet, now, 0.04);
+    dryGain.gain.setTargetAtTime(1 - wet * 0.25, now, 0.04);
+    reverbTone.frequency.setTargetAtTime(
+      state.mode === "bright" ? 7200 : state.mode === "angelic" ? 5400 : 3800,
+      now,
+      0.04
+    );
+    vibratoLfo.frequency.setTargetAtTime(profile.vibRate, now, 0.05);
+    vibratoGain.gain.setTargetAtTime(profile.vibDepth, now, 0.05);
+  };
+
+  const ensureBus = async (): Promise<AudioContext | null> => {
     const ctx = getAudioContext();
     if (!ctx) return null;
     if (ctx.state === "suspended") await ctx.resume();
@@ -502,12 +416,10 @@ export function createChordEngine(initial = {}) {
     busShaper.curve = createSoftClipCurve();
     busShaper.oversample = "2x";
 
-    // Gentle high-end safety filter; expressive sweeps run per-chord so crossfades stay clean
     busFilter.type = "lowpass";
     busFilter.frequency.setValueAtTime(14000, now);
     busFilter.Q.setValueAtTime(0.7, now);
 
-    // Gentle studio glue compressor so stacked chords stay warm & punchy
     compressor.threshold.setValueAtTime(-16, now);
     compressor.knee.setValueAtTime(18, now);
     compressor.ratio.setValueAtTime(3.2, now);
@@ -518,7 +430,6 @@ export function createChordEngine(initial = {}) {
     reverbTone.type = "lowpass";
     reverbTone.frequency.setValueAtTime(4400, now);
 
-    // Shared musical vibrato LFO feeding per-chord detune gain nodes (cents)
     vibratoLfo.type = "sine";
     vibratoLfo.frequency.setValueAtTime(getModeProfile().vibRate, now);
     vibratoGain.gain.setValueAtTime(getModeProfile().vibDepth, now);
@@ -549,29 +460,12 @@ export function createChordEngine(initial = {}) {
     return ctx;
   };
 
-  const applyModeBus = (now) => {
-    if (!wetGain || !dryGain || !reverbTone || !vibratoLfo || !vibratoGain) return;
-    const def = getModeDef();
-    const profile = getModeProfile();
-    const wet = def.reverb ?? 0.35;
-    wetGain.gain.setTargetAtTime(wet, now, 0.04);
-    dryGain.gain.setTargetAtTime(1 - wet * 0.25, now, 0.04);
-    reverbTone.frequency.setTargetAtTime(
-      state.mode === "bright" ? 7200 : state.mode === "angelic" ? 5400 : 3800,
-      now,
-      0.04
-    );
-    vibratoLfo.frequency.setTargetAtTime(profile.vibRate, now, 0.05);
-    vibratoGain.gain.setTargetAtTime(profile.vibDepth, now, 0.05);
-  };
-
-  const spawnChordVoices = (ctx, midis) => {
+  const spawnChordVoices = (ctx: AudioContext, midis: number[]): (() => void) => {
     const now = ctx.currentTime;
     const def = getModeDef();
     const profile = getModeProfile();
     const baseCutoff = def.cutoff || 3600;
 
-    // Per-chord filter envelope + amp group so crossfading chords stay independent
     const chordFilter = ctx.createBiquadFilter();
     chordFilter.type = "lowpass";
     chordFilter.Q.setValueAtTime(profile.filterQ, now);
@@ -588,16 +482,15 @@ export function createChordEngine(initial = {}) {
     const chordGroup = ctx.createGain();
     chordGroup.gain.setValueAtTime(1.0, now);
 
-    // Per-chord vibrato tap so detaching on release is O(1) and leak-free
     const chordVibGain = ctx.createGain();
     chordVibGain.gain.setValueAtTime(1.0, now);
     vibratoGain?.connect(chordVibGain);
 
     chordFilter.connect(chordGroup);
-    chordGroup.connect(masterBus);
+    chordGroup.connect(masterBus!);
 
-    const oscs = [];
-    const subNodes = [];
+    const oscs: OscillatorNode[] = [];
+    const subNodes: AudioNode[] = [];
     const perNoteLevel = 0.24 / Math.sqrt(Math.max(1, midis.length / 3));
     const canPan = typeof ctx.createStereoPanner === "function";
 
@@ -621,7 +514,6 @@ export function createChordEngine(initial = {}) {
         noteGain.gain.setTargetAtTime(targetAmp * 0.72, startAt + profile.attack, 0.32);
       }
 
-      let noteOut = noteGain;
       if (canPan) {
         const panner = ctx.createStereoPanner();
         const basePan = PAN_SPREAD_PATTERN[idx % PAN_SPREAD_PATTERN.length] ?? 0;
@@ -634,7 +526,13 @@ export function createChordEngine(initial = {}) {
       }
       subNodes.push(noteGain);
 
-      const addOsc = (type, f, detuneCents, gainScale, vibratoScale = 1) => {
+      const addOsc = (
+        type: OscillatorType,
+        f: number,
+        detuneCents: number,
+        gainScale: number,
+        vibratoScale = 1
+      ) => {
         const o = ctx.createOscillator();
         const g = ctx.createGain();
         o.type = type;
@@ -645,7 +543,7 @@ export function createChordEngine(initial = {}) {
         }
         g.gain.setValueAtTime(gainScale, startAt);
         o.connect(g);
-        g.connect(noteOut);
+        g.connect(noteGain);
         o.start(startAt);
         oscs.push(o);
         subNodes.push(g);

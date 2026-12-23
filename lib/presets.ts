@@ -1,10 +1,24 @@
+import type { ScaleType, VoiceModeId } from "./chords";
+
+export interface PresetSong {
+  id: string;
+  title: string;
+  file: string;
+  bpm: number;
+  key: string;
+  scale: ScaleType;
+  modeId: VoiceModeId;
+  octaveIndex: number;
+  summary: string;
+}
+
 /**
  * Preset song catalog.
  * Drop any Standard MIDI File (.mid) into /public/presets/ and add an entry here.
  *
  * Preset 01–06 are original 8-bar compositions tailored to each pSynth sound mode.
  */
-export const PRESET_SONGS = [
+export const PRESET_SONGS: PresetSong[] = [
   {
     id: "preset-01-soft",
     title: "Preset 01 — Soft",
@@ -72,17 +86,6 @@ export const PRESET_SONGS = [
     summary: "Fmaj7 · Dm7 · Am7 · Cmaj7 · Bbmaj7 · Gm7 · Csus4 · C",
   },
   {
-    id: "where-is-my-mind",
-    title: "Where Is My Mind? — Pixies",
-    file: "/presets/where-is-my-mind.mid",
-    bpm: 81,
-    key: "E",
-    scale: "MAJ",
-    modeId: "emotional",
-    octaveIndex: 1,
-    summary: "E · C#m · G# · A chord loop",
-  },
-  {
     id: "creep",
     title: "Creep — Radiohead",
     file: "/presets/creep.mid",
@@ -92,6 +95,17 @@ export const PRESET_SONGS = [
     modeId: "emotional",
     octaveIndex: 1,
     summary: "G · B · C · Cm chord loop",
+  },
+  {
+    id: "where-is-my-mind",
+    title: "Where Is My Mind? — Pixies",
+    file: "/presets/where-is-my-mind.mid",
+    bpm: 81,
+    key: "E",
+    scale: "MAJ",
+    modeId: "emotional",
+    octaveIndex: 1,
+    summary: "E · C#m · G# · A chord loop",
   },
   {
     id: "blinding-lights",

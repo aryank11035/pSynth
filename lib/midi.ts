@@ -1,9 +1,51 @@
-const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+export interface MidiChordStep {
+  timeSec: number;
+  durationSec: number;
+  midis: number[];
+  label: string;
+}
+
+export interface ParsedMidiData {
+  format: number;
+  ticksPerBeat: number;
+  bpm: number;
+  loopDurationSec: number;
+  steps: MidiChordStep[];
+}
+
+const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"] as const;
+
+const CHORD_SHAPES: Record<string, string> = {
+  "0": "",
+  "0,7": "5",
+  "0,4,7": "",
+  "0,3,7": "m",
+  "0,3,6": "dim",
+  "0,4,8": "aug",
+  "0,2,7": "sus2",
+  "0,5,7": "sus4",
+  "0,4,7,11": "maj7",
+  "0,4,7,10": "7",
+  "0,3,7,10": "m7",
+  "0,3,6,10": "m7b5",
+  "0,3,6,9": "dim7",
+  "0,4,7,9": "6",
+  "0,3,7,9": "m6",
+  "0,2,4,7": "add9",
+  "0,2,3,7": "madd9",
+  "0,2,4,7,10": "9",
+  "0,2,3,7,10": "m9",
+  "0,2,4,7,11": "maj9",
+};
 
 /**
  * Reads a MIDI variable-length quantity (VLQ) starting at `pos`.
  */
-function readVLQ(view, pos, end) {
+export function readVLQ(
+  view: DataView,
+  pos: number,
+  end: number
+): { value: number; offset: number } {
   let value = 0;
   let byte = 0;
   let offset = pos;
@@ -15,7 +57,7 @@ function readVLQ(view, pos, end) {
   return { value, offset };
 }
 
-function readAscii(view, offset, length) {
+function readAscii(view: DataView, offset: number, length: number): string {
   let out = "";
   for (let i = 0; i < length; i++) {
     out += String.fromCharCode(view.getUint8(offset + i));
@@ -27,7 +69,7 @@ function readAscii(view, offset, length) {
  * Detects a readable chord symbol (e.g., "E", "C#m", "G#", "Am7", "Dsus4")
  * from an array of MIDI note numbers.
  */
-export function detectChordName(midis = []) {
+export function detectChordName(midis: number[] = []): string {
   if (!midis.length) return "—";
   const sorted = [...midis].sort((a, b) => a - b);
   const rootPc = ((sorted[0] % 12) + 12) % 12;
@@ -37,33 +79,9 @@ export function detectChordName(midis = []) {
   const key = intervals.join(",");
   const root = NOTE_NAMES[rootPc];
 
-  const shapes = {
-    "0": "",
-    "0,7": "5",
-    "0,4,7": "",
-    "0,3,7": "m",
-    "0,3,6": "dim",
-    "0,4,8": "aug",
-    "0,2,7": "sus2",
-    "0,5,7": "sus4",
-    "0,4,7,11": "maj7",
-    "0,4,7,10": "7",
-    "0,3,7,10": "m7",
-    "0,3,6,10": "m7b5",
-    "0,3,6,9": "dim7",
-    "0,4,7,9": "6",
-    "0,3,7,9": "m6",
-    "0,2,4,7": "add9",
-    "0,2,3,7": "madd9",
-    "0,2,4,7,10": "9",
-    "0,2,3,7,10": "m9",
-    "0,2,4,7,11": "maj9",
-  };
-
-  if (key in shapes) {
-    return `${root}${shapes[key]}`;
+  if (key in CHORD_SHAPES) {
+    return `${root}${CHORD_SHAPES[key]}`;
   }
-  // Fallback: check core triad quality
   if (intervals.includes(4) && intervals.includes(7)) return root;
   if (intervals.includes(3) && intervals.includes(7)) return `${root}m`;
   if (intervals.includes(3) && intervals.includes(6)) return `${root}dim`;
@@ -74,10 +92,8 @@ export function detectChordName(midis = []) {
  * Lightweight zero-dependency Standard MIDI File (.mid) parser.
  * Extracts tempo changes, note events, and groups simultaneous notes into
  * playable chord steps for pSynth's chord engine.
- *
- * @param {ArrayBuffer} buffer
  */
-export function parseMidi(buffer) {
+export function parseMidi(buffer: ArrayBuffer): ParsedMidiData {
   const view = new DataView(buffer);
   if (view.byteLength < 14 || readAscii(view, 0, 4) !== "MThd") {
     throw new Error("Invalid MIDI file header");
@@ -93,8 +109,10 @@ export function parseMidi(buffer) {
   const ticksPerBeat = division || 480;
 
   let cursor = 8 + headerLen;
-  const rawEvents = [];
-  const tempoEvents = [{ tick: 0, microsPerBeat: 500000 }]; // default 120 BPM
+  const rawEvents: { type: "on" | "off"; tick: number; note: number; velocity: number }[] = [];
+  const tempoEvents: { tick: number; microsPerBeat: number }[] = [
+    { tick: 0, microsPerBeat: 500000 },
+  ];
   let maxTick = 0;
 
   for (let t = 0; t < numTracks && cursor + 8 <= view.byteLength; t++) {
@@ -125,7 +143,6 @@ export function parseMidi(buffer) {
       }
 
       if (status === 0xff) {
-        // Meta event
         if (pos >= trackEnd) break;
         const metaType = view.getUint8(pos++);
         const lenInfo = readVLQ(view, pos, trackEnd);
@@ -142,7 +159,6 @@ export function parseMidi(buffer) {
         }
         pos = Math.min(trackEnd, pos + lenInfo.value);
       } else if (status === 0xf0 || status === 0xf7) {
-        // SysEx event
         const lenInfo = readVLQ(view, pos, trackEnd);
         pos = Math.min(trackEnd, lenInfo.offset + lenInfo.value);
       } else {
@@ -163,9 +179,8 @@ export function parseMidi(buffer) {
     }
   }
 
-  // Sort tempo map and compute tick -> seconds conversion
   tempoEvents.sort((a, b) => a.tick - b.tick);
-  const dedupedTempos = [];
+  const dedupedTempos: { tick: number; microsPerBeat: number }[] = [];
   for (const te of tempoEvents) {
     if (
       dedupedTempos.length &&
@@ -177,7 +192,7 @@ export function parseMidi(buffer) {
     }
   }
 
-  const tickToSec = (targetTick) => {
+  const tickToSec = (targetTick: number): number => {
     let sec = 0;
     let prevTick = 0;
     let micros = dedupedTempos[0]?.microsPerBeat ?? 500000;
@@ -192,19 +207,18 @@ export function parseMidi(buffer) {
     return sec;
   };
 
-  // Pair Note-On / Note-Off events into timed notes
   rawEvents.sort((a, b) => a.tick - b.tick || (a.type === "off" ? -1 : 1));
-  const activeNotes = new Map();
-  const notes = [];
+  const activeNotes = new Map<number, number[]>();
+  const notes: { note: number; startSec: number; durationSec: number }[] = [];
 
   for (const ev of rawEvents) {
     if (ev.type === "on") {
       if (!activeNotes.has(ev.note)) activeNotes.set(ev.note, []);
-      activeNotes.get(ev.note).push(ev.tick);
+      activeNotes.get(ev.note)!.push(ev.tick);
     } else {
       const starts = activeNotes.get(ev.note);
       if (starts && starts.length) {
-        const startTick = starts.shift();
+        const startTick = starts.shift()!;
         const startSec = tickToSec(startTick);
         const endSec = tickToSec(Math.max(startTick, ev.tick));
         notes.push({
@@ -216,9 +230,8 @@ export function parseMidi(buffer) {
     }
   }
 
-  // Group near-simultaneous notes (within 25ms) into chord steps
   notes.sort((a, b) => a.startSec - b.startSec || a.note - b.note);
-  const steps = [];
+  const steps: MidiChordStep[] = [];
   for (const n of notes) {
     const last = steps[steps.length - 1];
     if (last && Math.abs(n.startSec - last.timeSec) < 0.025) {
@@ -242,7 +255,9 @@ export function parseMidi(buffer) {
   const bpm = Math.round(60_000_000 / (dedupedTempos[0]?.microsPerBeat ?? 500000));
   const loopDurationSec = Math.max(
     tickToSec(maxTick),
-    steps.length ? steps[steps.length - 1].timeSec + steps[steps.length - 1].durationSec : 0
+    steps.length
+      ? steps[steps.length - 1].timeSec + steps[steps.length - 1].durationSec
+      : 0
   );
 
   return {
