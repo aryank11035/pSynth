@@ -930,6 +930,7 @@ body {
   .gb-workspace {
     grid-template-columns: 1fr;
     justify-items: center;
+    row-gap: 2.2rem;
   }
 
   .gb-hint {
@@ -940,5 +941,7 @@ body {
   .preset-panel {
     width: 100%;
     max-width: 390px;
+    align-self: center;
+    justify-self: center;
   }
 }
