@@ -59,8 +59,55 @@ export function useSynthKeyboard({
   getEngine,
 }: UseSynthKeyboardOptions) {
   const heldArrowsRef = useRef<Set<string>>(new Set());
+  const heldPadsRef = useRef<number[]>([]);
+  const shiftTappedAloneRef = useRef<boolean>(false);
   const prefixRef = useRef<"m" | "o" | "v" | null>(null);
   const prefixTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Keep latest callbacks/state in a ref so key listeners stay mounted across
+  // renders and heldPadsRef is never wiped when latchedDegreeIdx updates.
+  const latestRef = useRef({
+    chordKeys,
+    sfxEnabled,
+    presetPlayingRef,
+    flashControl,
+    stepMode,
+    cycleKeyRoot,
+    toggleScaleType,
+    setJoystickPos,
+    resetJoystick,
+    setOctaveIndex,
+    setVolume,
+    handleToggleMute,
+    handleToggleSfx,
+    handleToggleDrone,
+    triggerDegreeStart,
+    triggerDegreeEnd,
+    setActiveDegreeIdx,
+    setLatchedDegreeIdx,
+    getEngine,
+  });
+  latestRef.current = {
+    chordKeys,
+    sfxEnabled,
+    presetPlayingRef,
+    flashControl,
+    stepMode,
+    cycleKeyRoot,
+    toggleScaleType,
+    setJoystickPos,
+    resetJoystick,
+    setOctaveIndex,
+    setVolume,
+    handleToggleMute,
+    handleToggleSfx,
+    handleToggleDrone,
+    triggerDegreeStart,
+    triggerDegreeEnd,
+    setActiveDegreeIdx,
+    setLatchedDegreeIdx,
+    getEngine,
+  };
 
   useEffect(() => {
     return () => {
@@ -69,9 +116,6 @@ export function useSynthKeyboard({
   }, []);
 
   useEffect(() => {
-    const held: number[] = [];
-    let shiftTappedAlone = false;
-
     const setPrefix = (p: "m" | "o" | "v" | null) => {
       prefixRef.current = p;
       if (prefixTimerRef.current) clearTimeout(prefixTimerRef.current);
@@ -93,30 +137,31 @@ export function useSynthKeyboard({
         return;
       }
 
-      if (presetPlayingRef.current) return;
+      const api = latestRef.current;
+      if (api.presetPlayingRef.current) return;
 
       const lower = e.key.toLowerCase();
 
       if (e.key === "Shift") {
-        if (!e.repeat) shiftTappedAlone = true;
+        if (!e.repeat) shiftTappedAloneRef.current = true;
         return;
       }
-      if (shiftTappedAlone) shiftTappedAlone = false;
+      if (shiftTappedAloneRef.current) shiftTappedAloneRef.current = false;
 
       if (e.ctrlKey && !e.metaKey && !e.altKey) {
         if (lower === "k") {
           e.preventDefault();
           if (!e.repeat) {
-            flashControl("key");
-            cycleKeyRoot();
+            api.flashControl("key");
+            api.cycleKeyRoot();
           }
           return;
         }
         if (lower === "m") {
           e.preventDefault();
           if (!e.repeat) {
-            flashControl("scale");
-            toggleScaleType();
+            api.flashControl("scale");
+            api.toggleScaleType();
           }
           return;
         }
@@ -132,20 +177,20 @@ export function useSynthKeyboard({
         const delta = isPlus ? 1 : -1;
         const p = prefixRef.current;
         if (p === "m") {
-          flashControl(delta > 0 ? "mode-next" : "mode-prev");
-          stepMode(delta);
+          api.flashControl(delta > 0 ? "mode-next" : "mode-prev");
+          api.stepMode(delta);
         } else if (p === "o") {
-          flashControl("oct");
-          setOctaveIndex((prev) => {
+          api.flashControl("oct");
+          api.setOctaveIndex((prev) => {
             const next = clamp(prev + delta, 0, OCTAVE_LEVELS.length - 1);
-            if (next !== prev && sfxEnabled) playKnobClick(next / 2);
+            if (next !== prev && api.sfxEnabled) playKnobClick(next / 2);
             return next;
           });
         } else if (p === "v") {
-          flashControl("vol");
-          setVolume((prev) => {
+          api.flashControl("vol");
+          api.setVolume((prev) => {
             const next = clamp(prev + delta * 5, 0, 100);
-            if (next !== prev && sfxEnabled) playKnobClick(next / 100);
+            if (next !== prev && api.sfxEnabled) playKnobClick(next / 100);
             return next;
           });
         }
@@ -167,7 +212,7 @@ export function useSynthKeyboard({
         const nx = (arrows.has("ArrowRight") ? 1 : 0) - (arrows.has("ArrowLeft") ? 1 : 0);
         const ny = (arrows.has("ArrowDown") ? 1 : 0) - (arrows.has("ArrowUp") ? 1 : 0);
         if (nx !== 0 || ny !== 0) {
-          setJoystickPos(nx, ny);
+          api.setJoystickPos(nx, ny);
         }
         return;
       }
@@ -180,33 +225,58 @@ export function useSynthKeyboard({
 
       if (lower === "x") {
         e.preventDefault();
-        flashControl("mute");
-        handleToggleMute();
+        api.flashControl("mute");
+        api.handleToggleMute();
         return;
       }
       if (lower === "z") {
         e.preventDefault();
-        flashControl("sfx");
-        handleToggleSfx();
+        api.flashControl("sfx");
+        api.handleToggleSfx();
         return;
       }
       if (lower === "k") {
         e.preventDefault();
-        handleToggleDrone();
+        api.handleToggleDrone();
         return;
       }
       if (e.code === "Space") {
         e.preventDefault();
-        triggerDegreeStart(0);
+        heldPadsRef.current = heldPadsRef.current.filter((n) => n !== 0);
+        heldPadsRef.current.push(0);
+        api.triggerDegreeStart(0);
         return;
       }
 
       const idx = (KEY_BINDINGS as readonly string[]).indexOf(lower);
       if (idx !== -1) {
         e.preventDefault();
-        held.push(idx);
-        triggerDegreeStart(idx);
+        // Move to top of held stack (LIFO) without duplicates
+        heldPadsRef.current = heldPadsRef.current.filter((n) => n !== idx);
+        heldPadsRef.current.push(idx);
+        api.triggerDegreeStart(idx);
       }
+    };
+
+    const releasePad = (idx: number) => {
+      const api = latestRef.current;
+      const stack = heldPadsRef.current;
+      const pos = stack.indexOf(idx);
+      if (pos === -1) return;
+
+      const wasActive = stack[stack.length - 1] === idx;
+      stack.splice(pos, 1);
+
+      const fallback = stack[stack.length - 1];
+      if (fallback === undefined) {
+        api.triggerDegreeEnd();
+      } else if (wasActive) {
+        // Released the most recent key while an older key is still held: fall back cleanly
+        api.setActiveDegreeIdx(fallback);
+        api.setLatchedDegreeIdx(fallback);
+        api.getEngine().triggerChord(api.chordKeys[fallback].midis);
+      }
+      // If an older key was released while a newer key is still held, leave the active pad untouched.
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
@@ -219,35 +289,34 @@ export function useSynthKeyboard({
         heldArrowsRef.current.delete(e.key);
         return;
       }
-      if (presetPlayingRef.current) return;
+
+      const api = latestRef.current;
+      if (api.presetPlayingRef.current) return;
+
       if (e.key === "Shift") {
-        if (shiftTappedAlone) {
-          shiftTappedAlone = false;
-          resetJoystick();
+        if (shiftTappedAloneRef.current) {
+          shiftTappedAloneRef.current = false;
+          api.resetJoystick();
         }
         return;
       }
       if (e.code === "Space") {
-        triggerDegreeEnd();
+        releasePad(0);
         return;
       }
       const idx = (KEY_BINDINGS as readonly string[]).indexOf(e.key.toLowerCase());
       if (idx !== -1) {
-        const pos = held.indexOf(idx);
-        if (pos !== -1) held.splice(pos, 1);
-        const fallback = held[held.length - 1];
-        if (fallback !== undefined) {
-          setActiveDegreeIdx(fallback);
-          setLatchedDegreeIdx(fallback);
-          getEngine().triggerChord(chordKeys[fallback].midis);
-        } else {
-          triggerDegreeEnd();
-        }
+        releasePad(idx);
       }
     };
 
     const onBlur = () => {
       heldArrowsRef.current.clear();
+      shiftTappedAloneRef.current = false;
+      if (heldPadsRef.current.length > 0) {
+        heldPadsRef.current = [];
+        latestRef.current.triggerDegreeEnd();
+      }
     };
 
     window.addEventListener("keydown", onKeyDown);
@@ -258,25 +327,5 @@ export function useSynthKeyboard({
       window.removeEventListener("keyup", onKeyUp);
       window.removeEventListener("blur", onBlur);
     };
-  }, [
-    chordKeys,
-    cycleKeyRoot,
-    flashControl,
-    getEngine,
-    handleToggleDrone,
-    handleToggleMute,
-    handleToggleSfx,
-    presetPlayingRef,
-    resetJoystick,
-    setActiveDegreeIdx,
-    setJoystickPos,
-    setLatchedDegreeIdx,
-    setOctaveIndex,
-    setVolume,
-    sfxEnabled,
-    stepMode,
-    toggleScaleType,
-    triggerDegreeEnd,
-    triggerDegreeStart,
-  ]);
+  }, []);
 }

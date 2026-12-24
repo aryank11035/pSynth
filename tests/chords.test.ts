@@ -7,7 +7,19 @@ import {
   joystickToVoicingIndex,
   matchMidiChordToControls,
   midiNoteToFreq,
+  ROOT_KEYS,
 } from "../lib/chords.ts";
+
+describe("ROOT_KEYS", () => {
+  it("supports all 12 chromatic keys including sharps", () => {
+    assert.equal(ROOT_KEYS.length, 12);
+    assert.ok(ROOT_KEYS.includes("C#"));
+    assert.ok(ROOT_KEYS.includes("D#"));
+    assert.ok(ROOT_KEYS.includes("F#"));
+    assert.ok(ROOT_KEYS.includes("G#"));
+    assert.ok(ROOT_KEYS.includes("A#"));
+  });
+});
 
 describe("clamp", () => {
   it("clamps values inside bounds", () => {

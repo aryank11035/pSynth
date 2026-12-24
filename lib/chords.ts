@@ -52,7 +52,7 @@ export const CHROMATIC_NOTES = [
   "B",
 ] as const;
 
-export const ROOT_KEYS = ["C", "D", "E", "F", "G", "A", "B"] as const;
+export const ROOT_KEYS = CHROMATIC_NOTES;
 
 export const OCTAVE_LEVELS: readonly { label: "LOW" | "MID" | "HIGH"; offset: number }[] = [
   { label: "LOW", offset: -1 },

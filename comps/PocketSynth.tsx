@@ -42,6 +42,13 @@ export default function PocketSynth() {
   const [octVisualOffset, setOctVisualOffset] = useState<number>(0);
   const [volVisualOffset, setVolVisualOffset] = useState<number>(0);
 
+  const activeDegreeIdxRef = useRef<number | null>(null);
+  const latchedDegreeIdxRef = useRef<number | null>(null);
+  const droneOnRef = useRef<boolean>(false);
+  activeDegreeIdxRef.current = activeDegreeIdx;
+  latchedDegreeIdxRef.current = latchedDegreeIdx;
+  droneOnRef.current = droneOn;
+
   const [keyPressed, setKeyPressed] = useState<Partial<Record<PressedControlId, boolean>>>({});
   const pulseTimersRef = useRef<Partial<Record<PressedControlId, ReturnType<typeof setTimeout>>>>({});
   const keyDragRef = useRef<boolean>(false);
@@ -232,14 +239,22 @@ export default function PocketSynth() {
     };
   }, [triggerDegreeEnd]);
 
-  // Re-voice live when HOLD is latched and Key, Scale, Joystick Chord, or Octave changes
+  const prevChordKeysRef = useRef(chordKeys);
+
+  // Re-voice live whenever Key, Scale, Joystick Voicing, or Octave changes
+  // while a strike pad is actively pressed OR HOLD is latched.
   useEffect(() => {
-    if (!droneOn || latchedDegreeIdx === null) return;
-    const chord = chordKeys[latchedDegreeIdx];
+    if (prevChordKeysRef.current === chordKeys) return;
+    prevChordKeysRef.current = chordKeys;
+    if (presetPlayingRef.current) return;
+    const liveIdx =
+      activeDegreeIdxRef.current ?? (droneOnRef.current ? latchedDegreeIdxRef.current : null);
+    if (liveIdx === null) return;
+    const chord = chordKeys[liveIdx];
     if (chord) {
       engineRef.current?.triggerChord(chord.midis);
     }
-  }, [chordKeys, droneOn, latchedDegreeIdx]);
+  }, [chordKeys, presetPlayingRef]);
 
   const handleToggleDrone = useCallback(async () => {
     const next = !droneOn;

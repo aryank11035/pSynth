@@ -660,7 +660,7 @@ export function createChordEngine(initial: ChordEngineParams = {}): ChordEngine 
 
       if (modeChanged) {
         applyModeBus(now);
-        if (holdOn && activeMidis.length > 0 && activeChordStop) {
+        if (activeMidis.length > 0 && activeChordStop) {
           activeChordStop();
           activeChordStop = spawnChordVoices(ctx, activeMidis);
         }

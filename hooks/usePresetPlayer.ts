@@ -3,14 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PresetEntry } from "@/comps/PresetPanel";
 import {
-  CHROMATIC_NOTES,
   clamp,
   matchMidiChordToControls,
   ROOT_KEYS,
   type JoyPos,
   type ScaleType,
 } from "@/lib/chords";
-import { parseMidi, type ParsedMidiData } from "@/lib/midi";
+import { detectMidiKey, parseMidi, type ParsedMidiData } from "@/lib/midi";
 import { PRESET_SONGS } from "@/lib/presets";
 import { playSwitchClick, playToggleClick, VOICE_MODES, type ChordEngine } from "@/lib/sound";
 
@@ -88,6 +87,8 @@ export function usePresetPlayer({
   const rootNameRef = useRef<string>(rootName);
   const scaleTypeRef = useRef<ScaleType>(scaleType);
   const modeIndexRef = useRef<number>(modeIndex);
+  const baseKeyRef = useRef<string>(rootName);
+  const baseScaleRef = useRef<ScaleType>(scaleType);
   octaveOffsetRef.current = octaveOffset;
   rootNameRef.current = rootName;
   scaleTypeRef.current = scaleType;
@@ -105,6 +106,7 @@ export function usePresetPlayer({
 
   const stopPreset = useCallback(
     (releaseAudio = true) => {
+      const wasPlaying = presetPlayingRef.current;
       clearPresetTimers();
       presetPlayingRef.current = false;
       setPresetPlaying(false);
@@ -113,11 +115,23 @@ export function usePresetPlayer({
       setOctVisualOffset(0);
       setVolVisualOffset(0);
       setJoyPos({ x: 0, y: 0 });
+      if (wasPlaying && scaleTypeRef.current !== baseScaleRef.current) {
+        scaleTypeRef.current = baseScaleRef.current;
+        setScaleType(baseScaleRef.current);
+      }
       if (releaseAudio) {
         releaseEngineChord();
       }
     },
-    [clearPresetTimers, releaseEngineChord, setActiveDegreeIdx, setJoyPos, setOctVisualOffset, setVolVisualOffset]
+    [
+      clearPresetTimers,
+      releaseEngineChord,
+      setActiveDegreeIdx,
+      setJoyPos,
+      setOctVisualOffset,
+      setScaleType,
+      setVolVisualOffset,
+    ]
   );
 
   const schedulePresetLoop = useCallback(
@@ -136,10 +150,12 @@ export function usePresetPlayer({
           const shift = octaveOffsetRef.current * 12;
           setPresetChordLabel(step.label);
 
+          const baseKey = baseKeyRef.current;
+          const baseScale = baseScaleRef.current;
           const { padIdx, joy, borrowed, octAngle } = matchMidiChordToControls(
             step,
-            rootNameRef.current,
-            scaleTypeRef.current
+            baseKey,
+            baseScale
           );
           setActiveDegreeIdx(padIdx);
           setJoyPos((prev) => {
@@ -148,7 +164,15 @@ export function usePresetPlayer({
             }
             return joy;
           });
-          if (borrowed) {
+          // Keep displayed SCL in sync whenever the MAJ/MIN button animates for a borrowed chord
+          const targetScale: ScaleType = borrowed
+            ? baseScale === "MAJ"
+              ? "MIN"
+              : "MAJ"
+            : baseScale;
+          if (targetScale !== scaleTypeRef.current) {
+            scaleTypeRef.current = targetScale;
+            setScaleType(targetScale);
             flashControl("scale", 220);
           }
           setOctVisualOffset(octAngle);
@@ -189,6 +213,7 @@ export function usePresetPlayer({
       setActiveDegreeIdx,
       setJoyPos,
       setOctVisualOffset,
+      setScaleType,
       setVolVisualOffset,
     ]
   );
@@ -210,13 +235,21 @@ export function usePresetPlayer({
       if (song.key) {
         const targetKeyIdx = (ROOT_KEYS as readonly string[]).indexOf(song.key);
         if (targetKeyIdx !== -1) {
-          setKeyRootIndex(targetKeyIdx);
-          flashControl("key", 180);
+          baseKeyRef.current = song.key;
+          if (song.key !== rootNameRef.current) {
+            rootNameRef.current = song.key;
+            setKeyRootIndex(targetKeyIdx);
+            flashControl("key", 180);
+          }
         }
       }
       if (song.scale === "MAJ" || song.scale === "MIN") {
-        setScaleType(song.scale);
-        flashControl("scale", 180);
+        baseScaleRef.current = song.scale;
+        if (song.scale !== scaleTypeRef.current) {
+          scaleTypeRef.current = song.scale;
+          setScaleType(song.scale);
+          flashControl("scale", 180);
+        }
       }
       if (song.modeId) {
         const targetModeIdx = VOICE_MODES.findIndex((m) => m.id === song.modeId);
@@ -302,22 +335,16 @@ export function usePresetPlayer({
             .replace(/[_-]+/g, " ")
             .trim() || "Imported MIDI";
 
-        const firstMidi = parsed.steps[0]?.midis[0] ?? 60;
-        const firstPc = ((firstMidi % 12) + 12) % 12;
-        const firstNote = CHROMATIC_NOTES[firstPc] ?? "C";
-        const rootMatch = (ROOT_KEYS as readonly string[]).includes(firstNote)
-          ? firstNote
-          : undefined;
-        const isMinor = /m(?!aj)/.test(parsed.steps[0]?.label ?? "");
+        const detected = detectMidiKey(parsed.steps);
 
         const id = `custom-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const entry: PresetEntry = {
           id,
           title: cleanTitle,
           bpm: parsed.bpm,
-          key: rootMatch,
-          scale: isMinor ? "MIN" : "MAJ",
-          summary: `${parsed.steps.length} steps · ${Math.round(parsed.loopDurationSec)}s`,
+          key: detected.key,
+          scale: detected.scale,
+          summary: `${parsed.steps.length} steps · ${detected.key} ${detected.scale} · ${Math.round(parsed.loopDurationSec)}s`,
           isCustom: true,
         };
 

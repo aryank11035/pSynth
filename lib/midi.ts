@@ -88,6 +88,98 @@ export function detectChordName(midis: number[] = []): string {
   return root;
 }
 
+// Krumhansl-Schmuckler tonal hierarchy profiles (indexed by semitone offset from tonic)
+const KS_MAJOR = [6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88];
+const KS_MINOR = [6.33, 2.68, 3.52, 5.38, 2.6, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17];
+
+function pearsonCorrelation(a: readonly number[], b: readonly number[]): number {
+  const n = a.length;
+  let meanA = 0;
+  let meanB = 0;
+  for (let i = 0; i < n; i++) {
+    meanA += a[i];
+    meanB += b[i];
+  }
+  meanA /= n;
+  meanB /= n;
+
+  let num = 0;
+  let denA = 0;
+  let denB = 0;
+  for (let i = 0; i < n; i++) {
+    const da = a[i] - meanA;
+    const db = b[i] - meanB;
+    num += da * db;
+    denA += da * da;
+    denB += db * db;
+  }
+  const den = Math.sqrt(denA * denB);
+  return den === 0 ? 0 : num / den;
+}
+
+/**
+ * Detects the most likely musical key (across all 12 chromatic pitch classes)
+ * and scale ("MAJ" or "MIN") from parsed MIDI chord steps using Krumhansl-Schmuckler
+ * pitch-class duration correlation with a subtle first/last bass-note tie-breaker.
+ */
+export function detectMidiKey(
+  steps: readonly MidiChordStep[]
+): { key: string; scale: "MAJ" | "MIN" } {
+  if (!steps.length) return { key: "C", scale: "MAJ" };
+
+  const pcWeights = new Array<number>(12).fill(0);
+  for (const step of steps) {
+    const dur = Math.max(0.05, step.durationSec || 0.25);
+    step.midis.forEach((midi, idx) => {
+      const pc = ((midi % 12) + 12) % 12;
+      // Give slightly more weight to the bass note of each chord
+      pcWeights[pc] += idx === 0 ? dur * 1.4 : dur;
+    });
+  }
+
+  const firstBassPc = (((steps[0].midis[0] ?? 60) % 12) + 12) % 12;
+  const firstIsMinor = /m(?!aj)/.test(steps[0].label ?? "");
+  const lastBassPc = (((steps[steps.length - 1].midis[0] ?? 60) % 12) + 12) % 12;
+  const lastIsMinor = /m(?!aj)/.test(steps[steps.length - 1].label ?? "");
+
+  let bestScore = -Infinity;
+  let bestKey = 0;
+  let bestScale: "MAJ" | "MIN" = "MAJ";
+
+  for (let root = 0; root < 12; root++) {
+    const rotated = new Array<number>(12);
+    for (let i = 0; i < 12; i++) {
+      rotated[i] = pcWeights[(root + i) % 12];
+    }
+
+    const corr = (scale: "MAJ" | "MIN") => {
+      const profile = scale === "MAJ" ? KS_MAJOR : KS_MINOR;
+      const isMin = scale === "MIN";
+      // Modest tonic cadence cue breaks relative major/minor ties cleanly
+      const cadenceBonus =
+        (root === firstBassPc ? (isMin === firstIsMinor ? 0.22 : 0.06) : 0) +
+        (root === lastBassPc ? (isMin === lastIsMinor ? 0.08 : 0.02) : 0);
+      return pearsonCorrelation(rotated, profile) + cadenceBonus;
+    };
+
+    const majScore = corr("MAJ");
+    if (majScore > bestScore) {
+      bestScore = majScore;
+      bestKey = root;
+      bestScale = "MAJ";
+    }
+
+    const minScore = corr("MIN");
+    if (minScore > bestScore) {
+      bestScore = minScore;
+      bestKey = root;
+      bestScale = "MIN";
+    }
+  }
+
+  return { key: NOTE_NAMES[bestKey], scale: bestScale };
+}
+
 /**
  * Lightweight zero-dependency Standard MIDI File (.mid) parser.
  * Extracts tempo changes, note events, and groups simultaneous notes into

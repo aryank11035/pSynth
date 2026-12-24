@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { detectChordName, parseMidi, readVLQ } from "../lib/midi.ts";
+import { detectChordName, detectMidiKey, parseMidi, readVLQ } from "../lib/midi.ts";
 import { PRESET_SONGS } from "../lib/presets.ts";
 
 function u32be(n: number): number[] {
@@ -73,6 +73,42 @@ describe("detectChordName", () => {
   it("handles octave doublings via triad fallback", () => {
     assert.equal(detectChordName([48, 60, 64, 67, 72]), "C");
     assert.equal(detectChordName([45, 57, 60, 64, 69]), "Am");
+  });
+});
+
+describe("detectMidiKey", () => {
+  it("defaults to C MAJ for empty steps", () => {
+    assert.deepEqual(detectMidiKey([]), { key: "C", scale: "MAJ" });
+  });
+
+  it("detects sharp and flat keys across full progressions", () => {
+    // F#m - D - A - E progression
+    const fSharpMinor = [
+      { timeSec: 0, durationSec: 1, midis: [42, 54, 57, 61], label: "F#m" },
+      { timeSec: 1, durationSec: 1, midis: [50, 57, 62, 66], label: "D" },
+      { timeSec: 2, durationSec: 1, midis: [45, 57, 61, 64], label: "A" },
+      { timeSec: 3, durationSec: 1, midis: [52, 56, 59, 64], label: "E" },
+    ];
+    assert.deepEqual(detectMidiKey(fSharpMinor), { key: "F#", scale: "MIN" });
+
+    // Eb (D#) major: starts on IV (G# / Ab) so first-note guessing would fail
+    const eFlatMajor = [
+      { timeSec: 0, durationSec: 1, midis: [44, 56, 60, 63], label: "G#" },
+      { timeSec: 1, durationSec: 1, midis: [46, 58, 62, 65], label: "A#" },
+      { timeSec: 2, durationSec: 1, midis: [48, 60, 63, 67], label: "Cm" },
+      { timeSec: 3, durationSec: 2, midis: [39, 51, 55, 58], label: "D#" },
+    ];
+    assert.deepEqual(detectMidiKey(eFlatMajor), { key: "D#", scale: "MAJ" });
+  });
+
+  it("detects C major when starting on the IV chord (F)", () => {
+    const steps = [
+      { timeSec: 0, durationSec: 1, midis: [41, 53, 57, 60], label: "F" },
+      { timeSec: 1, durationSec: 1, midis: [43, 55, 59, 62], label: "G" },
+      { timeSec: 2, durationSec: 1, midis: [45, 57, 60, 64], label: "Am" },
+      { timeSec: 3, durationSec: 2, midis: [48, 60, 64, 67], label: "C" },
+    ];
+    assert.deepEqual(detectMidiKey(steps), { key: "C", scale: "MAJ" });
   });
 });
 
